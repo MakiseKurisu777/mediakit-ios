@@ -33,122 +33,15 @@ struct MovieDetails: View {
                     LabeledContent("文件平均码率", value: metadata?.bitrate.flatMap(StreamChoice.bitrateLabel) ?? "—")
                 }
             }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(Color.white)
             .navigationTitle("视频详情")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
         }
         .tint(appTint)
         .task(id: movie) { await library.loadMetadata(for: movie) }
-    }
-}
-
-@MainActor
-final class PlayerOrientationDelegate: NSObject, UIApplicationDelegate {
-    static var mask: UIInterfaceOrientationMask = .allButUpsideDown
-
-    func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
-        Self.mask
-    }
-
-    static var scene: UIWindowScene? {
-        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-            .first { $0.activationState == .foregroundActive }
-    }
-
-    static func rotate(_ mask: UIInterfaceOrientationMask, onError: @escaping @Sendable (Error) -> Void) {
-        guard let scene else { return }
-        Self.mask = mask
-        var controller = scene.keyWindow?.rootViewController
-        while let front = controller?.presentedViewController { controller = front }
-        scene.keyWindow?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
-        controller?.setNeedsUpdateOfSupportedInterfaceOrientations()
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask), errorHandler: onError)
-    }
-
-    static func release() {
-        mask = .allButUpsideDown
-        scene?.keyWindow?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
-    }
-}
-
-struct MoviePlayerScreen: View {
-    let movie: DownloadLibrary.Movie
-    @Environment(\.dismiss) private var dismiss
-    @State private var player: AVPlayer?
-    @State private var fullScreen = false
-    @State private var landscape = false
-    @State private var rotationError = false
-
-    var body: some View {
-        ZStack(alignment: .top) {
-            Color.black.ignoresSafeArea()
-            VideoPlayer(player: player)
-                .clipShape(RoundedRectangle(cornerRadius: fullScreen ? 0 : 14))
-                .padding(.horizontal, fullScreen ? 0 : 18)
-                .padding(.top, fullScreen ? 0 : 64)
-                .padding(.bottom, fullScreen ? 0 : 20)
-                .ignoresSafeArea(edges: fullScreen ? [.top, .bottom, .leading, .trailing] : [])
-            controls
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-        }
-        .foregroundStyle(.white)
-        .tint(.white)
-        .preferredColorScheme(.dark)
-        .statusBarHidden(fullScreen)
-        .onAppear {
-            let moviePlayer = AVPlayer(url: movie.url)
-            player = moviePlayer
-            moviePlayer.play()
-        }
-        .onDisappear {
-            player?.pause()
-            player = nil
-            if landscape { PlayerOrientationDelegate.rotate(.portrait) { _ in } }
-            PlayerOrientationDelegate.release()
-        }
-        .alert("系统未能旋转屏幕", isPresented: $rotationError) {
-            Button("好", role: .cancel) {}
-        }
-    }
-
-    private var controls: some View {
-        HStack(spacing: 10) {
-            control(symbol: "xmark", title: "关闭播放") { dismiss() }
-            if !fullScreen {
-                Text(movie.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-            }
-            Spacer(minLength: 0)
-            if !fullScreen {
-                ShareLink(item: movie.url) { controlIcon("square.and.arrow.up") }
-                    .accessibilityLabel("分享视频")
-            }
-            control(symbol: landscape ? "iphone" : "iphone.landscape",
-                    title: landscape ? "切换为竖屏" : "切换为横屏") {
-                let next = !landscape
-                landscape = next
-                if next { fullScreen = true }
-                PlayerOrientationDelegate.rotate(next ? .landscapeRight : .portrait) { _ in
-                    Task { @MainActor in
-                        landscape = !next
-                        PlayerOrientationDelegate.release()
-                        rotationError = true
-                    }
-                }
-            }
-            control(symbol: fullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                    title: fullScreen ? "退出全屏" : "全屏") { fullScreen.toggle() }
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func control(symbol: String, title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { controlIcon(symbol) }.accessibilityLabel(title)
-    }
-
-    private func controlIcon(_ name: String) -> some View {
-        Image(systemName: name).font(.system(size: 16, weight: .semibold))
-            .frame(width: 44, height: 44).background(.black.opacity(0.63), in: Circle())
     }
 }
 
@@ -197,6 +90,9 @@ struct StreamPicker: View {
                             }
                         } header: { Text(request.title) } footer: { Text("点开画质可查看详情、预览开头片段或下载。") }
                     }
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
+                    .background(Color.white)
                 }
             }
             .navigationTitle(choices.count == 1 ? "视频检查" : "选择画质")
@@ -267,6 +163,9 @@ struct StreamDetails: View {
                 if let audio = choice.audioName { LabeledContent("音轨", value: audio) }
             }
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(Color.white)
         .navigationTitle("视频检查")
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom) {

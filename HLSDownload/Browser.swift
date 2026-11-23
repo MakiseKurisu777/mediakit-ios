@@ -51,9 +51,11 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     @Published private(set) var canGoForward = false
     @Published private(set) var displayedAddress = ""
     @Published private(set) var pageTitle = ""
+    @Published private(set) var toolbarCollapsed = false
     @Published var error: String?
     let view: WKWebView
     var openNewTab: ((URLRequest) -> Void)?
+    private var panBaseline: CGFloat = 0
 
     override init() {
         let config = WKWebViewConfiguration()
@@ -76,6 +78,7 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         view.navigationDelegate = self
         view.uiDelegate = self
         view.allowsBackForwardNavigationGestures = true
+        view.scrollView.panGestureRecognizer.addTarget(self, action: #selector(pagePan(_:)))
     }
 
     func open(_ address: String) {
@@ -83,6 +86,25 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         let input = text.contains("://") ? text : "https://" + text
         guard let url = webURL(input), !text.isEmpty else { error = HLSError.address.localizedDescription; return }
         view.load(URLRequest(url: url))
+    }
+
+    func setToolbarCollapsed(_ collapsed: Bool) {
+        guard collapsed != toolbarCollapsed else { return }
+        toolbarCollapsed = collapsed
+    }
+
+    @objc private func pagePan(_ pan: UIPanGestureRecognizer) {
+        let movement = pan.translation(in: view).y
+        if pan.state == .began { panBaseline = movement; return }
+        guard pan.state == .changed, abs(movement - panBaseline) >= 36 else { return }
+        let scrollingDown = movement < panBaseline
+        panBaseline = movement
+        let scroll = view.scrollView
+        if !scrollingDown { setToolbarCollapsed(false) }
+        else if scroll.contentSize.height > scroll.bounds.height + 48,
+                scroll.contentOffset.y + scroll.adjustedContentInset.top > 34 {
+            setToolbarCollapsed(true)
+        }
     }
 
     func context(for candidate: Candidate) async -> RequestContext {
@@ -148,6 +170,7 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         loading = true
         error = nil
+        setToolbarCollapsed(false)
         updateNavigation()
     }
 

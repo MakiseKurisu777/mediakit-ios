@@ -3,14 +3,11 @@ import SwiftUI
 @main
 struct HLSDownloadApp: App {
     @UIApplicationDelegateAdaptor(PlayerOrientationDelegate.self) private var orientation
-    var body: some Scene { WindowGroup { DownloadHome() } }
+    var body: some Scene { WindowGroup { DownloadHome().preferredColorScheme(.light) } }
 }
 
-let appTint = Color(uiColor: UIColor { traits in
-    traits.userInterfaceStyle == .dark
-        ? UIColor(red: 0.55, green: 0.78, blue: 0.78, alpha: 1)
-        : UIColor(red: 0.12, green: 0.34, blue: 0.39, alpha: 1)
-})
+let appTint = Color(red: 0.11, green: 0.36, blue: 0.89)
+let fieldFill = Color(red: 0.949, green: 0.954, blue: 0.967)
 
 struct StreamRequest: Identifiable {
     let id = UUID()
@@ -31,6 +28,15 @@ struct DownloadHome: View {
     @State private var preview: DownloadLibrary.Movie?
     @State private var details: DownloadLibrary.Movie?
     @State private var deleteTarget: DownloadLibrary.Movie?
+    @State private var filter = ""
+
+    private var downloads: [DownloadLibrary.Entry] {
+        library.entries.filter { filter.isEmpty || $0.title.localizedStandardContains(filter) }
+    }
+
+    private var completed: [DownloadLibrary.Movie] {
+        library.movies.filter { filter.isEmpty || $0.title.localizedStandardContains(filter) }
+    }
 
     var body: some View {
         NavigationStack {
@@ -38,10 +44,19 @@ struct DownloadHome: View {
                 if library.entries.isEmpty && library.movies.isEmpty {
                     emptyState
                 } else {
-                    libraryList
+                    VStack(spacing: 4) {
+                        searchField
+                        if downloads.isEmpty && completed.isEmpty {
+                            ContentUnavailableView.search(text: filter)
+                        } else {
+                            libraryList
+                        }
+                    }
+                    .frame(maxWidth: 860)
+                    .frame(maxWidth: .infinity)
                 }
             }
-            .background(Color(uiColor: .systemGroupedBackground))
+            .background(Color.white)
             .navigationTitle("下载")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -81,39 +96,54 @@ struct DownloadHome: View {
     }
 
     private var emptyState: some View {
-        ScrollView {
-            VStack(spacing: 24) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 30).fill(appTint.opacity(0.12)).frame(width: 100, height: 100)
-                    Image(systemName: "arrow.down.to.line.compact")
-                        .font(.system(size: 40, weight: .semibold))
-                        .foregroundStyle(appTint)
-                }
-                VStack(spacing: 8) {
-                    Text("还没有下载").font(.title2.bold())
-                    Text("在内置浏览器播放视频，即可查看发现的 HLS 资源。")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                }
-                VStack(spacing: 8) {
+        GeometryReader { geometry in
+            ScrollView {
+                VStack(spacing: 16) {
+                    Image(systemName: "arrow.down.to.line")
+                        .font(.system(size: 39, weight: .light))
+                        .foregroundStyle(.tertiary)
+                    VStack(spacing: 6) {
+                        Text("还没有下载").font(.title3.bold())
+                        Text("在浏览器播放视频，或粘贴 M3U8 链接。")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
                     Button { showBrowser = true } label: {
-                        Label("打开浏览器", systemImage: "safari").frame(maxWidth: .infinity)
-                    }.buttonStyle(.borderedProminent).controlSize(.large)
-                    Button("粘贴 M3U8 链接") { showPaste = true }.controlSize(.large)
-                }.frame(maxWidth: 300)
+                        Label("打开浏览器", systemImage: "safari")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 16).frame(minHeight: 44)
+                            .foregroundStyle(appTint)
+                            .background(appTint.opacity(0.08), in: Capsule())
+                    }.buttonStyle(PressFeedback())
+                }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 24)
+                .frame(maxWidth: .infinity, minHeight: geometry.size.height * 0.88)
             }
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 28)
-            .padding(.top, 75)
         }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+            TextField("搜索下载", text: $filter).accessibilityLabel("搜索下载")
+            if !filter.isEmpty {
+                Button { filter = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                    .buttonStyle(PressFeedback()).accessibilityLabel("清除搜索")
+            }
+        }
+        .padding(.horizontal, 13)
+        .frame(minHeight: 42)
+        .background(fieldFill, in: Capsule())
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
     }
 
     private var libraryList: some View {
         List {
-            if !library.entries.isEmpty {
+            if !downloads.isEmpty {
                 Section("下载任务") {
-                    ForEach(library.entries) { entry in
+                    ForEach(downloads) { entry in
                         HStack(alignment: .top, spacing: 13) {
                             Image(systemName: "arrow.down.circle").font(.title2).foregroundStyle(appTint)
                             VStack(alignment: .leading, spacing: 6) {
@@ -138,9 +168,9 @@ struct DownloadHome: View {
                     }
                 }
             }
-            if !library.movies.isEmpty {
+            if !completed.isEmpty {
                 Section("已完成") {
-                    ForEach(library.movies) { movie in
+                    ForEach(completed) { movie in
                         HStack {
                             Button { preview = movie } label: {
                                 Label {
@@ -176,6 +206,9 @@ struct DownloadHome: View {
                 }
             }
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .scrollDismissesKeyboard(.interactively)
     }
 
     @ViewBuilder

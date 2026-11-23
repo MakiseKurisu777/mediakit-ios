@@ -40,6 +40,13 @@ jobs:
           Build/TransportTests
       - name: Build unsigned iPhone IPA
         run: bash Scripts/build-ipa.sh
+      - name: Verify iPhone and iPad bundle configuration
+        run: |
+          plist=Build/Products/Release-iphoneos/HLSDownload.app/Info.plist
+          test "$(/usr/libexec/PlistBuddy -c 'Print :UIDeviceFamily:0' "$plist")" = 1
+          test "$(/usr/libexec/PlistBuddy -c 'Print :UIDeviceFamily:1' "$plist")" = 2
+          test "$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$plist")" = 17.0
+          /usr/libexec/PlistBuddy -c 'Print :UISupportedInterfaceOrientations~ipad' "$plist"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: HLSDownload-unsigned
