@@ -24,6 +24,9 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         config.allowsInlineMediaPlayback = true
         config.allowsAirPlayForMediaPlayback = true
         config.websiteDataStore = .default()
+        config.defaultWebpagePreferences.preferredContentMode = .mobile
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        config.applicationNameForUserAgent = "Version/\(os.majorVersion).\(os.minorVersion) Mobile/15E148 Safari/604.1"
         let handler = WeakHandler()
         config.userContentController.add(handler, contentWorld: .page, name: "hlsCandidate")
         if let file = Bundle.main.url(forResource: "DetectHLS", withExtension: "js"),

@@ -23,6 +23,13 @@ jobs:
           mkdir -p Build
           swiftc HLSDownload/HLS.swift Tests/PlaylistTests.swift -o Build/PlaylistTests
           Build/PlaylistTests
+      - name: Test fragment recovery and certificate errors
+        timeout-minutes: 3
+        run: |
+          xcrun clang -I Media -c Tests/TransportRemuxStub.c -o Build/TransportRemuxStub.o
+          swiftc -import-objc-header Media/Remux.h HLSDownload/HLS.swift HLSDownload/Downloader.swift \
+            Tests/TransportTests.swift Build/TransportRemuxStub.o -o Build/TransportTests
+          Build/TransportTests
       - name: Build unsigned iPhone IPA
         run: bash Scripts/build-ipa.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

@@ -171,6 +171,9 @@ struct DownloadHome: View {
             case .downloading(let complete, let total):
                 ProgressView(value: Double(complete), total: Double(max(total, 1)))
                 Text("已下载 \(complete) / \(total) 个分片").monospacedDigit()
+            case .reconnecting(let complete, let total):
+                ProgressView(value: Double(complete), total: Double(max(total, 1)))
+                Text("正在重新连接 · 已保留 \(complete) / \(total) 个分片").monospacedDigit()
             case .merging: Text("正在合并 MP4…")
             case .cancelling: Text("正在取消…")
             case .cancelled: Text("已取消")

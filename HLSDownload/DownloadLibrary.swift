@@ -5,7 +5,7 @@ import Combine
 final class DownloadLibrary: ObservableObject {
     struct Entry: Identifiable {
         enum State {
-            case queued, preparing, downloading(Int, Int), merging, cancelling, cancelled, failed(String)
+            case queued, preparing, downloading(Int, Int), reconnecting(Int, Int), merging, cancelling, cancelled, failed(String)
         }
 
         let id = UUID()
@@ -108,6 +108,8 @@ final class DownloadLibrary: ObservableObject {
                                           stagedAt: staging.appendingPathComponent(entry.id.uuidString, isDirectory: true),
                                           progress: { [weak self] complete, total in
                                               await self?.updateActive(entry.id, to: .downloading(complete, total))
+                                          }, onReconnect: { [weak self] complete, total in
+                                              await self?.updateActive(entry.id, to: .reconnecting(complete, total))
                                           }, onMerge: { [weak self] in
                                               await self?.updateActive(entry.id, to: .merging)
                                           })
