@@ -172,22 +172,21 @@ struct StreamPicker: View {
                     }
                 } else if choices.isEmpty {
                     ProgressView("正在解析 HLS…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if choices.count == 1, let choice = choices.first {
+                    details(for: choice)
                 } else {
                     List {
                         Section {
                             ForEach(choices) { choice in
                                 NavigationLink {
-                                    StreamDetails(choice: choice, request: request, downloader: library.downloader) {
-                                        library.enqueue(choice, context: request.context, title: request.title)
-                                        dismiss()
-                                        queued()
-                                    }
+                                    details(for: choice)
                                 } label: {
                                     VStack(alignment: .leading, spacing: 5) {
                                         HStack {
                                             Text(choice.label).font(.headline)
                                             if choices.count > 1, choice.id == choices.first?.id {
-                                                Text("最高清").font(.caption).foregroundStyle(appTint)
+                                                Text(choice.dimensions == nil ? "最高带宽" : "最高清")
+                                                    .font(.caption).foregroundStyle(appTint)
                                             }
                                         }
                                         if !choice.detail.isEmpty {
@@ -200,7 +199,7 @@ struct StreamPicker: View {
                     }
                 }
             }
-            .navigationTitle("选择画质")
+            .navigationTitle(choices.count == 1 ? "视频检查" : "选择画质")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
         }
@@ -212,6 +211,14 @@ struct StreamPicker: View {
             } catch {
                 if !Task.isCancelled { self.error = error.localizedDescription }
             }
+        }
+    }
+
+    private func details(for choice: StreamChoice) -> some View {
+        StreamDetails(choice: choice, request: request, downloader: library.downloader) {
+            library.enqueue(choice, context: request.context, title: request.title)
+            dismiss()
+            queued()
         }
     }
 }

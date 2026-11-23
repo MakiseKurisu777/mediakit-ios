@@ -179,16 +179,16 @@ struct HLSDownloader: Sendable {
         try await media(choice.video, context: context).duration
     }
 
-    func preview(_ choice: StreamChoice, context: RequestContext, folder: URL) async throws -> URL {
+    func preview(_ choice: StreamChoice, context: RequestContext, folder: URL, seconds: Double = 8) async throws -> URL {
         let destination = folder.appendingPathComponent("preview.mp4")
         try await download(choice, context: context, destination: destination,
-                           stagedAt: folder.appendingPathComponent("fragments"), sampleOnly: true,
+                           stagedAt: folder.appendingPathComponent("fragments"), sampleLength: seconds,
                            progress: { _, _ in }, onReconnect: { _, _ in }, onMerge: {})
         return destination
     }
 
     func download(_ choice: StreamChoice, context: RequestContext, destination: URL,
-                  stagedAt folder: URL, rate: DownloadRate? = nil, sampleOnly: Bool = false,
+                  stagedAt folder: URL, rate: DownloadRate? = nil, sampleLength: Double? = nil,
                   progress: @escaping @Sendable (Int, Int) async -> Void,
                   onReconnect: @escaping @Sendable (Int, Int) async -> Void,
                   onMerge: @escaping @Sendable () async -> Void) async throws {
@@ -197,7 +197,7 @@ struct HLSDownloader: Sendable {
         defer { try? files.removeItem(at: folder) }
 
         let sourceVideo = try await media(choice.video, context: context)
-        let video = sampleOnly ? sourceVideo.preview() : sourceVideo
+        let video = sampleLength.map { sourceVideo.preview(upTo: $0) } ?? sourceVideo
         let videoLocal = video.localFiles(prefix: "video")
         let videoPlaylist = folder.appendingPathComponent("video.m3u8")
         try videoLocal.text.write(to: videoPlaylist, atomically: true, encoding: .utf8)
@@ -206,7 +206,7 @@ struct HLSDownloader: Sendable {
         let externalAudio = choice.audio != nil
         if let audioURL = choice.audio {
             let sourceAudio = try await media(audioURL, context: context)
-            let audio = sampleOnly ? sourceAudio.preview(upTo: video.duration) : sourceAudio
+            let audio = sampleLength == nil ? sourceAudio : sourceAudio.preview(upTo: video.duration)
             let audioLocal = audio.localFiles(prefix: "audio")
             try audioLocal.text.write(to: folder.appendingPathComponent("audio.m3u8"), atomically: true, encoding: .utf8)
             pieces += audioLocal.files
@@ -228,7 +228,7 @@ struct HLSDownloader: Sendable {
         let temporaryResult = folder.appendingPathComponent("export.mp4")
         await onMerge()
         try await remux(input: input, output: temporaryResult, externalAudio: externalAudio,
-                        duration: sampleOnly ? 0 : video.duration)
+                        duration: sampleLength == nil ? video.duration : 0)
         try Task.checkCancellation()
         try files.moveItem(at: temporaryResult, to: destination)
         try? files.setAttributes([.modificationDate: Date()], ofItemAtPath: destination.path)

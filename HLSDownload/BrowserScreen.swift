@@ -25,6 +25,8 @@ struct BrowserTabScreen: View {
     @State private var pending = false
     @State private var returnToDownloads = false
     @State private var reports: [URL: CandidateReport] = [:]
+    @State private var comparing = false
+    @State private var probed: Set<URL> = []
 
     var body: some View {
         NavigationStack {
@@ -90,12 +92,14 @@ struct BrowserTabScreen: View {
         .onChange(of: browser.candidates) { _, values in
             let current = Set(values.map(\.url))
             reports = reports.filter { current.contains($0.key) }
+            probed.formIntersection(current)
         }
         .alert("浏览器", isPresented: Binding(get: { browser.error != nil }, set: { if !$0 { browser.error = nil } })) {
             Button("好", role: .cancel) { browser.error = nil }
         } message: { Text(browser.error ?? "") }
         .sheet(isPresented: $showCandidates, onDismiss: {
             pending = false
+            comparing = false
             if returnToDownloads {
                 returnToDownloads = false
                 dismiss()
@@ -143,6 +147,9 @@ struct BrowserTabScreen: View {
                                 } else if let message = reports[candidate.url]?.problem {
                                     Text(message).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                                 }
+                                if probed.contains(candidate.url), reports[candidate.url]?.entry?.choices.first?.dimensions == nil {
+                                    Text("分片未能读取分辨率").font(.caption).foregroundStyle(.secondary)
+                                }
                                 Text(candidate.url.host ?? "").font(.caption).foregroundStyle(.secondary)
                             }.frame(maxWidth: .infinity, alignment: .leading)
                         }.disabled(pending)
@@ -153,11 +160,19 @@ struct BrowserTabScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { showCandidates = false } }
-                if pending { ToolbarItem(placement: .topBarTrailing) { ProgressView() } }
+                ToolbarItem(placement: .topBarTrailing) {
+                    if comparing || pending {
+                        ProgressView()
+                    } else if !unknownQuality.isEmpty {
+                        Button("比较画质") { comparing = true }
+                            .accessibilityHint("读取未标注画质的视频的首个分片")
+                    }
+                }
             }
         }
         .tint(appTint)
         .task(id: browser.candidates.map(\.url)) { await scanCandidates() }
+        .task(id: comparing) { if comparing { await compareQuality() } }
         .sheet(item: $selected) { request in
             StreamPicker(request: request, library: library) {
                 returnToDownloads = true
@@ -191,6 +206,39 @@ struct BrowserTabScreen: View {
             .enumerated().sorted { left, right in
                 rank(left.element, position: left.offset) > rank(right.element, position: right.offset)
             }.map(\.element)
+    }
+
+    private var unknownQuality: [Candidate] {
+        visibleCandidates.filter { candidate in
+            guard !probed.contains(candidate.url), let entry = reports[candidate.url]?.entry else { return false }
+            return !entry.isMaster && entry.choices.first?.dimensions == nil
+        }
+    }
+
+    private func compareQuality() async {
+        let queue = unknownQuality
+        let base = await browser.context()
+        defer { comparing = false }
+        for candidate in queue {
+            guard !Task.isCancelled else { return }
+            var context = base
+            context.page = candidate.page ?? base.page
+            guard var entry = reports[candidate.url]?.entry, var choice = entry.choices.first else { continue }
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("HLS-Probe-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: folder) }
+            if let clip = try? await library.downloader.preview(choice, context: context, folder: folder, seconds: 0.1) {
+                let values = try? clip.resourceValues(forKeys: [.fileSizeKey])
+                let movie = DownloadLibrary.Movie(url: clip, size: values?.fileSize ?? 0, date: Date())
+                let details = await DownloadLibrary.MovieMetadata.read(movie)
+                choice.width = details.width
+                choice.height = details.height
+                choice.frameRate = details.frameRate
+                entry = StreamCatalogEntry(choices: [choice], isMaster: false, duration: entry.duration)
+            }
+            guard !Task.isCancelled, browser.candidates.contains(where: { $0.url == candidate.url }) else { return }
+            reports[candidate.url]?.entry = entry
+            probed.insert(candidate.url)
+        }
     }
 
     private func rank(_ candidate: Candidate, position: Int) -> (Int, Double, Int, Int) {

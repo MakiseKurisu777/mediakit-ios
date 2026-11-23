@@ -39,9 +39,15 @@ final class DownloadLibrary: ObservableObject {
 
     struct MovieMetadata {
         var duration: Double?
-        var dimensions: String?
+        var width: Int?
+        var height: Int?
         var frameRate: Double?
         var bitrate: Int?
+
+        var dimensions: String? {
+            guard let width, let height else { return nil }
+            return "\(width) × \(height)"
+        }
 
         static func read(_ movie: Movie) async -> Self {
             let asset = AVURLAsset(url: movie.url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
@@ -57,7 +63,8 @@ final class DownloadLibrary: ObservableObject {
                     let bounds = CGRect(origin: .zero, size: size).applying(transform).size
                     if bounds.width.isFinite, bounds.height.isFinite, bounds.width >= 1, bounds.height >= 1,
                        bounds.width < 100_000, bounds.height < 100_000 {
-                        metadata.dimensions = "\(Int(bounds.width.rounded())) × \(Int(bounds.height.rounded()))"
+                        metadata.width = Int(bounds.width.rounded())
+                        metadata.height = Int(bounds.height.rounded())
                     }
                 }
                 metadata.frameRate = (try? await track.load(.nominalFrameRate)).map(Double.init)
