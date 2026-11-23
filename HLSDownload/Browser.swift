@@ -1,7 +1,7 @@
 import SwiftUI
 import WebKit
 
-struct Candidate: Identifiable, Equatable {
+struct Candidate: Identifiable, Equatable, Sendable {
     let url: URL
     var page: URL?
     var verified: Bool
@@ -10,14 +10,50 @@ struct Candidate: Identifiable, Equatable {
 }
 
 @MainActor
+final class BrowserTabs: ObservableObject {
+    @Published private(set) var tabs: [BrowserModel] = []
+    @Published private(set) var selectedID: UUID?
+
+    var active: BrowserModel? { tabs.first { $0.id == selectedID } }
+
+    init() { open() }
+
+    func open(_ request: URLRequest? = nil) {
+        let tab = BrowserModel()
+        tab.openNewTab = { [weak self] in self?.open($0) }
+        tabs.append(tab)
+        select(tab.id)
+        if let request { tab.view.load(request) }
+    }
+
+    func select(_ id: UUID) {
+        guard id != selectedID, tabs.contains(where: { $0.id == id }) else { return }
+        active?.view.pauseAllMediaPlayback(completionHandler: nil)
+        selectedID = id
+    }
+
+    func close(_ tab: BrowserModel) {
+        guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
+        tab.view.pauseAllMediaPlayback(completionHandler: nil)
+        tab.view.stopLoading()
+        tabs.remove(at: index)
+        if tabs.isEmpty { open() }
+        else if selectedID == tab.id { select(tabs[min(index, tabs.count - 1)].id) }
+    }
+}
+
+@MainActor
 final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    let id = UUID()
     @Published private(set) var candidates: [Candidate] = []
     @Published private(set) var loading = false
     @Published private(set) var canGoBack = false
     @Published private(set) var canGoForward = false
     @Published private(set) var displayedAddress = ""
+    @Published private(set) var pageTitle = ""
     @Published var error: String?
     let view: WKWebView
+    var openNewTab: ((URLRequest) -> Void)?
 
     override init() {
         let config = WKWebViewConfiguration()
@@ -50,7 +86,13 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     }
 
     func context(for candidate: Candidate) async -> RequestContext {
-        let page = candidate.page ?? view.url.flatMap { webURL($0.absoluteString) }
+        var context = await context()
+        context.page = candidate.page ?? context.page
+        return context
+    }
+
+    func context() async -> RequestContext {
+        let page = view.url.flatMap { webURL($0.absoluteString) }
         let agent = try? await view.evaluateJavaScript("navigator.userAgent") as? String
         let cookies = await view.configuration.websiteDataStore.httpCookieStore.allCookies()
         return RequestContext(page: page, userAgent: agent, cookies: cookies)
@@ -98,7 +140,7 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         if navigationAction.targetFrame == nil, navigationAction.navigationType == .linkActivated,
            let url = navigationAction.request.url, webURL(url.absoluteString) != nil {
-            webView.load(navigationAction.request)
+            openNewTab?(navigationAction.request)
         }
         return nil
     }
@@ -137,6 +179,7 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
 
     private func updateNavigation() {
         if let url = view.url { displayedAddress = url.absoluteString }
+        pageTitle = view.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         canGoBack = view.canGoBack
         canGoForward = view.canGoForward
     }

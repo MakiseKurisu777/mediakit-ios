@@ -9,12 +9,16 @@ enum PlaylistTests {
         #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="English, stereo",DEFAULT=YES,URI="../audio"
         #EXT-X-STREAM-INF:BANDWIDTH=460000,RESOLUTION=320x180,AUDIO="a"
         low/index.m3u8?auth=123
-        #EXT-X-STREAM-INF:BANDWIDTH=950000,RESOLUTION=640x360,AUDIO="a"
+        #EXT-X-STREAM-INF:BANDWIDTH=950000,AVERAGE-BANDWIDTH=800000,RESOLUTION=640x360,FRAME-RATE=29.970,CODECS="avc1.42c01e,mp4a.40.2",AUDIO="a"
         high/index.m3u8
         """
         guard case .master(let choices) = try HLSPlaylist.parse(master, base: base) else { fatalError("expected master") }
         precondition(choices.map(\.label) == ["360p", "180p"])
         precondition(choices[0].audioName == "English, stereo")
+        precondition(choices[0].dimensions == "640 × 360")
+        precondition(choices[0].averageBandwidth == 800000)
+        precondition(choices[0].frameRate == 29.970)
+        precondition(choices[0].codecs == "avc1.42c01e,mp4a.40.2")
         precondition(choices[0].audio?.absoluteString == "https://example.test/audio")
         precondition(choices[1].video.absoluteString == "https://example.test/media/low/index.m3u8?auth=123")
 
@@ -44,6 +48,8 @@ enum PlaylistTests {
         precondition(local.files.map { $0.resource.range?.start } == [0, 10, 30])
         precondition(local.files.map { $0.resource.range?.end } == [9, 29, 45])
         precondition(!local.text.contains("chunk.mp4") && !local.text.contains("BYTERANGE"))
+        let clip = list.preview(upTo: 2)
+        precondition(clip.duration == 3.5 && clip.segments.count == 1 && clip.ended)
 
         do {
             try parsed(media.replacingOccurrences(of: "#EXT-X-ENDLIST", with: "")).validate()

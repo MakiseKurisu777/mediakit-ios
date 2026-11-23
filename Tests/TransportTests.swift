@@ -11,8 +11,9 @@ enum TransportTests {
         defer { try? FileManager.default.removeItem(at: folder) }
 
         let progress = ProgressLog()
+        let rate = DownloadRate()
         try await downloader.downloadPieces([piece("first"), piece("flaky")], context: RequestContext(),
-                                            folder: folder, progress: { complete, total in
+                                            folder: folder, rate: rate, progress: { complete, total in
             await progress.update(complete, total)
             if complete == 1 { FragmentProtocol.state.firstFragmentSaved() }
         }, onReconnect: { complete, total in
@@ -20,6 +21,7 @@ enum TransportTests {
         })
         let snapshot = await progress.snapshot()
         precondition(snapshot.finished == 2 && snapshot.resumedAt == 1)
+        precondition(rate.sample() > 0)
         precondition(FragmentProtocol.state.attempts(for: "first") == 1)
         precondition(FragmentProtocol.state.attempts(for: "flaky") == 2)
         for name in ["first", "flaky"] {

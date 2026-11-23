@@ -42,13 +42,61 @@ struct RequestContext: Sendable {
     }
 }
 
-private final class ScopedRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+final class DownloadRate: @unchecked Sendable {
+    private let lock = NSLock()
+    private let clock = ContinuousClock()
+    private var bytes: Int64 = 0
+    private var lastBytes: Int64 = 0
+    private var lastSample = ContinuousClock.now
+    private var speed = 0.0
+
+    func record(_ increment: Int64) {
+        guard increment > 0 else { return }
+        lock.withLock { bytes += increment }
+    }
+
+    func sample() -> Int64 {
+        lock.withLock {
+            let now = clock.now
+            let elapsed = lastSample.duration(to: now).components
+            let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+            guard seconds > 0 else { return Int64(speed) }
+            let instant = Double(bytes - lastBytes) / seconds
+            speed = instant == 0 || speed == 0 ? instant : 0.65 * instant + 0.35 * speed
+            lastSample = now
+            lastBytes = bytes
+            return Int64(speed)
+        }
+    }
+}
+
+private final class ScopedRedirects: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     let context: RequestContext
     let range: HLSResource.ByteRange?
+    private let rate: DownloadRate?
+    private let lock = NSLock()
+    private var reported: Int64 = 0
 
-    init(context: RequestContext, range: HLSResource.ByteRange?) {
+    init(context: RequestContext, range: HLSResource.ByteRange?, rate: DownloadRate?) {
         self.context = context
         self.range = range
+        self.rate = rate
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {}
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
+                    totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+        record(totalBytesWritten)
+    }
+
+    func record(_ total: Int64) {
+        guard let rate else { return }
+        lock.withLock {
+            guard total > reported else { return }
+            rate.record(total - reported)
+            reported = total
+        }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask,
@@ -92,6 +140,12 @@ struct HLSNetworkFailure: LocalizedError {
     }
 }
 
+struct StreamCatalogEntry: Sendable {
+    let choices: [StreamChoice]
+    let isMaster: Bool
+    var duration: Double?
+}
+
 struct HLSDownloader: Sendable {
     private static let playlistLimit = 2 * 1024 * 1024
     private static let concurrentFragments = 5
@@ -107,24 +161,43 @@ struct HLSDownloader: Sendable {
     }
 
     func choices(for url: URL, context: RequestContext) async throws -> [StreamChoice] {
+        try await inspect(url, context: context).choices
+    }
+
+    func inspect(_ url: URL, context: RequestContext) async throws -> StreamCatalogEntry {
         let (playlist, finalURL) = try await readPlaylist(url, context: context)
         switch playlist {
-        case .master(let choices): return choices
+        case .master(let choices): return StreamCatalogEntry(choices: choices, isMaster: true)
         case .media(let media):
             try media.validate()
-            return [StreamChoice(video: finalURL)]
+            return StreamCatalogEntry(choices: [StreamChoice(video: finalURL)], isMaster: false,
+                                      duration: media.duration)
         }
     }
 
+    func duration(for choice: StreamChoice, context: RequestContext) async throws -> Double {
+        try await media(choice.video, context: context).duration
+    }
+
+    func preview(_ choice: StreamChoice, context: RequestContext, folder: URL) async throws -> URL {
+        let destination = folder.appendingPathComponent("preview.mp4")
+        try await download(choice, context: context, destination: destination,
+                           stagedAt: folder.appendingPathComponent("fragments"), sampleOnly: true,
+                           progress: { _, _ in }, onReconnect: { _, _ in }, onMerge: {})
+        return destination
+    }
+
     func download(_ choice: StreamChoice, context: RequestContext, destination: URL,
-                  stagedAt folder: URL, progress: @escaping @Sendable (Int, Int) async -> Void,
+                  stagedAt folder: URL, rate: DownloadRate? = nil, sampleOnly: Bool = false,
+                  progress: @escaping @Sendable (Int, Int) async -> Void,
                   onReconnect: @escaping @Sendable (Int, Int) async -> Void,
                   onMerge: @escaping @Sendable () async -> Void) async throws {
         let files = FileManager.default
         try files.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: folder) }
 
-        let video = try await media(choice.video, context: context)
+        let sourceVideo = try await media(choice.video, context: context)
+        let video = sampleOnly ? sourceVideo.preview() : sourceVideo
         let videoLocal = video.localFiles(prefix: "video")
         let videoPlaylist = folder.appendingPathComponent("video.m3u8")
         try videoLocal.text.write(to: videoPlaylist, atomically: true, encoding: .utf8)
@@ -132,7 +205,8 @@ struct HLSDownloader: Sendable {
         var input = videoPlaylist
         let externalAudio = choice.audio != nil
         if let audioURL = choice.audio {
-            let audio = try await media(audioURL, context: context)
+            let sourceAudio = try await media(audioURL, context: context)
+            let audio = sampleOnly ? sourceAudio.preview(upTo: video.duration) : sourceAudio
             let audioLocal = audio.localFiles(prefix: "audio")
             try audioLocal.text.write(to: folder.appendingPathComponent("audio.m3u8"), atomically: true, encoding: .utf8)
             pieces += audioLocal.files
@@ -148,13 +222,16 @@ struct HLSDownloader: Sendable {
             try master.write(to: input, atomically: true, encoding: .utf8)
         }
 
-        try await downloadPieces(pieces, context: context, folder: folder, progress: progress, onReconnect: onReconnect)
+        try await downloadPieces(pieces, context: context, folder: folder, rate: rate,
+                                 progress: progress, onReconnect: onReconnect)
         try Task.checkCancellation()
         let temporaryResult = folder.appendingPathComponent("export.mp4")
         await onMerge()
-        try await remux(input: input, output: temporaryResult, externalAudio: externalAudio, duration: video.duration)
+        try await remux(input: input, output: temporaryResult, externalAudio: externalAudio,
+                        duration: sampleOnly ? 0 : video.duration)
         try Task.checkCancellation()
         try files.moveItem(at: temporaryResult, to: destination)
+        try? files.setAttributes([.modificationDate: Date()], ofItemAtPath: destination.path)
     }
 
     private func media(_ url: URL, context: RequestContext) async throws -> MediaPlaylist {
@@ -177,12 +254,12 @@ struct HLSDownloader: Sendable {
     }
 
     func downloadPieces(_ pieces: [LocalPiece], context: RequestContext, folder: URL,
-                        progress: @escaping @Sendable (Int, Int) async -> Void,
+                        rate: DownloadRate? = nil, progress: @escaping @Sendable (Int, Int) async -> Void,
                         onReconnect: @escaping @Sendable (Int, Int) async -> Void) async throws {
         await progress(0, pieces.count)
         do {
             try await transfer(pieces, total: pieces.count, context: context, folder: folder,
-                               session: session, concurrency: Self.concurrentFragments, retryTLS: false, progress: progress)
+                               session: session, concurrency: Self.concurrentFragments, retryTLS: false, rate: rate, progress: progress)
         } catch let failure as HLSNetworkFailure where failure.cause.code == .secureConnectionFailed {
             try Task.checkCancellation()
             // The previous task group has closed, so its completed files can be reused safely.
@@ -193,18 +270,18 @@ struct HLSDownloader: Sendable {
             let reconnect = URLSession(configuration: settings)
             defer { reconnect.finishTasksAndInvalidate() }
             try await transfer(remaining, total: pieces.count, context: context, folder: folder,
-                               session: reconnect, concurrency: 1, retryTLS: true, progress: progress)
+                               session: reconnect, concurrency: 1, retryTLS: true, rate: rate, progress: progress)
         }
     }
 
     private func transfer(_ pieces: [LocalPiece], total: Int, context: RequestContext, folder: URL,
-                          session: URLSession, concurrency: Int, retryTLS: Bool,
+                          session: URLSession, concurrency: Int, retryTLS: Bool, rate: DownloadRate?,
                           progress: @escaping @Sendable (Int, Int) async -> Void) async throws {
         try await withThrowingTaskGroup(of: Void.self) { group in
             var next = pieces.makeIterator()
             for _ in 0..<min(concurrency, pieces.count) {
                 guard let piece = next.next() else { break }
-                group.addTask { try await save(piece, context: context, folder: folder, session: session, retryTLS: retryTLS) }
+                group.addTask { try await save(piece, context: context, folder: folder, session: session, retryTLS: retryTLS, rate: rate) }
             }
             var complete = total - pieces.count
             while try await group.next() != nil {
@@ -212,18 +289,19 @@ struct HLSDownloader: Sendable {
                 complete += 1
                 await progress(complete, total)
                 if let piece = next.next() {
-                    group.addTask { try await save(piece, context: context, folder: folder, session: session, retryTLS: retryTLS) }
+                    group.addTask { try await save(piece, context: context, folder: folder, session: session, retryTLS: retryTLS, rate: rate) }
                 }
             }
         }
     }
 
     private func save(_ piece: LocalPiece, context: RequestContext, folder: URL,
-                      session: URLSession, retryTLS: Bool) async throws {
+                      session: URLSession, retryTLS: Bool, rate: DownloadRate?) async throws {
         for attempt in 0...2 {
             try Task.checkCancellation()
             do {
-                let (location, response) = try await fetch(piece.resource, context: context, session: session, stage: .fragment)
+                let (location, response) = try await fetch(piece.resource, context: context, session: session,
+                                                            stage: .fragment, rate: rate)
                 defer { try? FileManager.default.removeItem(at: location) }
                 try Task.checkCancellation()
                 try validate(response, location: location, range: piece.resource.range)
@@ -237,11 +315,15 @@ struct HLSDownloader: Sendable {
     }
 
     private func fetch(_ resource: HLSResource, context: RequestContext, session: URLSession,
-                       stage: HLSNetworkFailure.Stage) async throws -> (URL, URLResponse) {
+                       stage: HLSNetworkFailure.Stage, rate: DownloadRate? = nil) async throws -> (URL, URLResponse) {
         let request = context.request(for: resource.url, range: resource.range)
-        let delegate = ScopedRedirects(context: context, range: resource.range)
+        let delegate = ScopedRedirects(context: context, range: resource.range, rate: rate)
         do {
-            return try await session.download(for: request, delegate: delegate)
+            let (location, response) = try await session.download(for: request, delegate: delegate)
+            if rate != nil, let bytes = try? location.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+                delegate.record(Int64(bytes))
+            }
+            return (location, response)
         } catch let cause as URLError where cause.code != .cancelled {
             throw HLSNetworkFailure(stage: stage, address: resource.url, cause: cause)
         }

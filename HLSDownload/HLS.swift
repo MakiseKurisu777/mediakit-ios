@@ -37,19 +37,41 @@ struct StreamChoice: Identifiable, Sendable {
     let id = UUID()
     let video: URL
     var audio: URL?
+    var width: Int?
     var height: Int?
     var bandwidth: Int?
+    var averageBandwidth: Int?
+    var frameRate: Double?
+    var codecs: String?
     var audioName: String?
 
     var label: String {
+        if let width, let height { return "\(min(width, height))p" }
         if let height { return "\(height)p" }
         if let bandwidth { return String(format: "%.2f Mbps", Double(bandwidth) / 1_000_000) }
         return "原始画质"
     }
 
     var detail: String {
-        [bandwidth.flatMap { height == nil ? nil : String(format: "%.2f Mbps", Double($0) / 1_000_000) },
-         audioName].compactMap { $0 }.joined(separator: " · ")
+        [dimensions, averageBandwidth.flatMap(Self.bitrateLabel) ?? bandwidth.flatMap(Self.bitrateLabel),
+         frameRate.flatMap(Self.frameRateLabel)].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    var dimensions: String? {
+        guard let width, let height else { return nil }
+        return "\(width) × \(height)"
+    }
+
+    static func bitrateLabel(_ value: Int) -> String? {
+        guard value > 0 else { return nil }
+        return value >= 1_000_000
+            ? String(format: "%.2f Mbps", Double(value) / 1_000_000)
+            : String(format: "%.0f kbps", Double(value) / 1_000)
+    }
+
+    static func frameRateLabel(_ value: Double) -> String? {
+        guard value.isFinite, value > 0 else { return nil }
+        return value == value.rounded() ? String(format: "%.0f fps", value) : String(format: "%.2f fps", value)
     }
 }
 
@@ -86,6 +108,17 @@ struct MediaPlaylist: Sendable {
     }
 
     var duration: Double { segments.reduce(0) { $0 + $1.duration } }
+
+    func preview(upTo length: Double = 8) -> Self {
+        var time = 0.0
+        let prefix = segments.prefix { segment in
+            guard time < length else { return false }
+            time += segment.duration
+            return true
+        }
+        return Self(sequence: sequence, targetDuration: targetDuration, ended: true, encrypted: encrypted,
+                    segments: Array(prefix))
+    }
 
     func localFiles(prefix: String) -> (text: String, files: [LocalPiece]) {
         var lines = ["#EXTM3U", "#EXT-X-VERSION:7", "#EXT-X-TARGETDURATION:\(targetDuration)",
@@ -186,7 +219,9 @@ enum HLSPlaylist {
                    codecs.split(separator: ",").allSatisfy({ $0.hasPrefix("mp4a") || $0.hasPrefix("ac-3") || $0.hasPrefix("ec-3") }) {
                     continue
                 }
-                let height = info["RESOLUTION"]?.split(separator: "x").last.flatMap { Int($0) }
+                let dimensions = info["RESOLUTION"]?.split(separator: "x", omittingEmptySubsequences: false)
+                let width = dimensions?.count == 2 ? dimensions?.first.flatMap { positiveInt($0) } : nil
+                let height = dimensions?.count == 2 ? dimensions?.last.flatMap { positiveInt($0) } : nil
                 let bandwidth = info["BANDWIDTH"].flatMap(Int.init)
                 let group = info["AUDIO"].flatMap { audioGroups[$0] }
                 let audio = group?.first { $0["DEFAULT"] == "YES" }
@@ -194,13 +229,20 @@ enum HLSPlaylist {
                     ?? group?.first
                 let audioURL = audio?["URI"].flatMap { webURL($0, relativeTo: base) }
                 if audio?["URI"] != nil, audioURL == nil { throw HLSError.address }
-                options.append(StreamChoice(video: video, audio: audioURL, height: height,
-                                            bandwidth: bandwidth, audioName: audio?["NAME"]))
+                let fps = info["FRAME-RATE"].flatMap(Double.init).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+                options.append(StreamChoice(video: video, audio: audioURL, width: width, height: height,
+                                            bandwidth: bandwidth, averageBandwidth: info["AVERAGE-BANDWIDTH"].flatMap(Int.init),
+                                            frameRate: fps, codecs: info["CODECS"], audioName: audio?["NAME"]))
             }
         }
         guard !options.isEmpty else { throw HLSError.playlist }
-        return options.sorted { ($0.height ?? 0, $0.bandwidth ?? 0) > ($1.height ?? 0, $1.bandwidth ?? 0) }
+        return options.sorted {
+            (Double($0.width ?? 1) * Double($0.height ?? 0), $0.bandwidth ?? 0) >
+            (Double($1.width ?? 1) * Double($1.height ?? 0), $1.bandwidth ?? 0)
+        }
     }
+
+    private static func positiveInt(_ value: Substring) -> Int? { Int(value).flatMap { $0 > 0 ? $0 : nil } }
 
     private static func parseMedia(_ lines: [String], base: URL) throws -> MediaPlaylist {
         var ended = false

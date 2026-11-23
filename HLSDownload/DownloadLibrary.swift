@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import AVFoundation
 
 @MainActor
 final class DownloadLibrary: ObservableObject {
@@ -13,6 +14,7 @@ final class DownloadLibrary: ObservableObject {
         let choice: StreamChoice
         let context: RequestContext
         var state: State = .queued
+        var bytesPerSecond: Int64 = 0
 
         var canRetry: Bool {
             switch state {
@@ -27,7 +29,7 @@ final class DownloadLibrary: ObservableObject {
         }
     }
 
-    struct Movie: Identifiable {
+    struct Movie: Identifiable, Hashable {
         let url: URL
         let size: Int
         let date: Date
@@ -35,8 +37,38 @@ final class DownloadLibrary: ObservableObject {
         var id: URL { url }
     }
 
+    struct MovieMetadata {
+        var duration: Double?
+        var dimensions: String?
+        var frameRate: Double?
+        var bitrate: Int?
+
+        static func read(_ movie: Movie) async -> Self {
+            let asset = AVURLAsset(url: movie.url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+            let seconds = (try? await asset.load(.duration))?.seconds ?? 0
+            var metadata = Self()
+            if seconds.isFinite, seconds > 0 {
+                metadata.duration = seconds
+                let bits = Double(movie.size) * 8 / seconds
+                if bits.isFinite, bits > 0, bits < Double(Int.max) { metadata.bitrate = Int(bits) }
+            }
+            if let track = try? await asset.loadTracks(withMediaType: .video).first {
+                if let (size, transform) = try? await track.load(.naturalSize, .preferredTransform) {
+                    let bounds = CGRect(origin: .zero, size: size).applying(transform).size
+                    if bounds.width.isFinite, bounds.height.isFinite, bounds.width >= 1, bounds.height >= 1,
+                       bounds.width < 100_000, bounds.height < 100_000 {
+                        metadata.dimensions = "\(Int(bounds.width.rounded())) × \(Int(bounds.height.rounded()))"
+                    }
+                }
+                metadata.frameRate = (try? await track.load(.nominalFrameRate)).map(Double.init)
+            }
+            return metadata
+        }
+    }
+
     @Published private(set) var entries: [Entry] = []
     @Published private(set) var movies: [Movie] = []
+    @Published private(set) var metadata: [Movie: MovieMetadata] = [:]
     @Published var error: String?
     let downloader = HLSDownloader()
     private let staging = FileManager.default.temporaryDirectory.appendingPathComponent("HLS-Staging", isDirectory: true)
@@ -62,6 +94,7 @@ final class DownloadLibrary: ObservableObject {
     }
 
     func retry(_ id: UUID) {
+        if let index = entries.firstIndex(where: { $0.id == id }) { entries[index].bytesPerSecond = 0 }
         update(id, to: .queued)
         startNext()
     }
@@ -88,9 +121,17 @@ final class DownloadLibrary: ObservableObject {
                       values.isRegularFile == true else { return nil }
                 return Movie(url: url, size: values.fileSize ?? 0, date: values.contentModificationDate ?? .distantPast)
             }.sorted { $0.date > $1.date }
+            let files = Set(movies)
+            metadata = metadata.filter { files.contains($0.key) }
         } catch {
             self.error = "无法读取视频目录。\(error.localizedDescription)"
         }
+    }
+
+    func loadMetadata(for movie: Movie) async {
+        guard metadata[movie] == nil else { return }
+        let result = await MovieMetadata.read(movie)
+        if !Task.isCancelled, movies.contains(movie) { metadata[movie] = result }
     }
 
     private func startNext() {
@@ -102,10 +143,21 @@ final class DownloadLibrary: ObservableObject {
     }
 
     private func run(_ entry: Entry) async {
+        let rate = DownloadRate()
+        let sampler = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(600))
+                guard !Task.isCancelled else { break }
+                let speed = rate.sample()
+                self?.updateSpeed(entry.id, speed)
+            }
+        }
+        defer { sampler.cancel() }
         do {
             try await downloader.download(entry.choice, context: entry.context,
                                           destination: nextDestination(for: entry.title),
                                           stagedAt: staging.appendingPathComponent(entry.id.uuidString, isDirectory: true),
+                                          rate: rate,
                                           progress: { [weak self] complete, total in
                                               await self?.updateActive(entry.id, to: .downloading(complete, total))
                                           }, onReconnect: { [weak self] complete, total in
@@ -121,6 +173,12 @@ final class DownloadLibrary: ObservableObject {
         }
         active = nil
         startNext()
+    }
+
+    private func updateSpeed(_ id: UUID, _ rate: Int64) {
+        guard let index = entries.firstIndex(where: { $0.id == id }),
+              entries[index].bytesPerSecond != rate else { return }
+        entries[index].bytesPerSecond = rate
     }
 
     private func updateActive(_ id: UUID, to state: Entry.State) {

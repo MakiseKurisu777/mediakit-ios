@@ -15,6 +15,8 @@
         100000000000000000000009 = {isa = PBXBuildFile; fileRef = 200000000000000000000009; };
         10000000000000000000000A = {isa = PBXBuildFile; fileRef = 20000000000000000000000A; };
         10000000000000000000000E = {isa = PBXBuildFile; fileRef = 20000000000000000000000E; };
+        100000000000000000000010 = {isa = PBXBuildFile; fileRef = 200000000000000000000010; };
+        100000000000000000000011 = {isa = PBXBuildFile; fileRef = 200000000000000000000011; };
 
         200000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
         200000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Browser.swift; sourceTree = "<group>"; };
@@ -30,6 +32,8 @@
         20000000000000000000000C = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Remux.h; sourceTree = "<group>"; };
         20000000000000000000000D = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = HLSDownload.app; sourceTree = BUILT_PRODUCTS_DIR; };
         20000000000000000000000E = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+        200000000000000000000010 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaViews.swift; sourceTree = "<group>"; };
+        200000000000000000000011 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserScreen.swift; sourceTree = "<group>"; };
 
         300000000000000000000001 = {
             isa = PBXGroup;
@@ -55,6 +59,8 @@
                 20000000000000000000000A,
                 20000000000000000000000B,
                 20000000000000000000000E,
+                200000000000000000000010,
+                200000000000000000000011,
             );
             path = HLSDownload;
             sourceTree = "<group>";
@@ -82,6 +88,8 @@
                 100000000000000000000004,
                 100000000000000000000005,
                 100000000000000000000006,
+                100000000000000000000010,
+                100000000000000000000011,
             );
             runOnlyForDeploymentPostprocessing = 0;
         };
