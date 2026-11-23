@@ -2,13 +2,21 @@ name: Build iPhone IPA
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: macOS build environment
+        type: choice
+        default: xcode-27
+        options:
+          - xcode-27
+          - macos-26
 
 permissions:
   contents: read
 
 jobs:
   build:
-    runs-on: xcode-27
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
