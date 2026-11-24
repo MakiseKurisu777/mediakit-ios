@@ -19,7 +19,7 @@ let fieldFill = Color(red: 0.949, green: 0.954, blue: 0.967)
 private struct ToolBoxView: View {
     let library: DownloadLibrary
 
-    private enum Tool: CaseIterable {
+    private enum Tool: CaseIterable, Hashable {
         case downloads, extract, upscale
 
         var title: LocalizedStringKey {
@@ -61,6 +61,9 @@ private struct ToolBoxView: View {
             ForEach(Tool.allCases, id: \.self) { tool in
                 let isSelected = selected == tool
                 Button {
+                    guard !isSelected else { return }
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
+                                                    to: nil, from: nil, for: nil)
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { selected = tool }
                 } label: {
                     Label {
@@ -147,7 +150,7 @@ struct DownloadHome: View {
 
     private var downloads: [DownloadLibrary.Entry] {
         library.entries.filter {
-            $0.folder == folder && (filter.isEmpty || $0.title.localizedStandardContains(filter))
+            (folder == nil || $0.folder == folder) && (filter.isEmpty || $0.title.localizedStandardContains(filter))
         }
     }
 
@@ -205,11 +208,12 @@ struct DownloadHome: View {
                         .accessibilityLabel("打开内置浏览器")
                 }
             }
+            .navigationDestination(isPresented: $showBrowser) {
+                BrowserScreen(tabs: tabs, library: library, folder: folder)
+                    .toolbar(.hidden, for: .navigationBar)
+            }
         }
         .tint(appTint)
-        .fullScreenCover(isPresented: $showBrowser) {
-            BrowserScreen(tabs: tabs, library: library, folder: folder)
-        }
         .sheet(item: $request) { StreamPicker(request: $0, library: library, queued: {}) }
         .sheet(item: $moveTarget) { movie in
             NavigationStack {
@@ -345,6 +349,11 @@ struct DownloadHome: View {
                             Image(systemName: "arrow.down.circle").font(.title2).foregroundStyle(appTint)
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(entry.title).font(.headline).lineLimit(2)
+                                if folder == nil, let destination = entry.folder {
+                                    Label(destination.name, systemImage: "folder")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
                                 taskStatus(entry)
                                 if entry.canRetry {
                                     HStack {

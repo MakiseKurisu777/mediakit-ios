@@ -7,7 +7,7 @@ struct XiaohongshuResolver {
 
     init(session: URLSession? = nil) { self.session = session ?? Self.session }
 
-    func resolve(_ link: ShareLink) async throws -> Post {
+    func resolve(_ link: PlatformShareLink) async throws -> Post {
         guard link.platform == .xiaohongshu else { throw ClipnestError.unsupportedPost }
         var current = link.url
         var expectedID = Self.noteID(in: current)

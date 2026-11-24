@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
-xcrun swiftc -swift-version 5 HLSDownload/ShareLink.swift HLSDownload/Resolver.swift HLSDownload/DouyinPublicResolver.swift HLSDownload/XiaohongshuResolver.swift HLSDownload/BilibiliResolver.swift HLSDownload/VideoMuxer.swift Tests/ResolverChecks.swift -o "$scratch/checks"
+xcrun swiftc -swift-version 5 HLSDownload/PlatformShareLink.swift HLSDownload/Resolver.swift HLSDownload/DouyinPublicResolver.swift HLSDownload/XiaohongshuResolver.swift HLSDownload/BilibiliResolver.swift HLSDownload/VideoMuxer.swift Tests/ResolverChecks.swift -o "$scratch/checks"
 python3 - "$scratch/tone.wav" <<'PYTHON'
 import math, struct, sys, wave
 rate = 44100

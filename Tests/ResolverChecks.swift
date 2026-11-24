@@ -113,10 +113,10 @@ struct ResolverChecks {
         precondition(original?.urls.first?.pathComponents.last == "play")
         precondition(original?.urls.first?.query == "video_id=sample&ratio=720p")
         precondition(DouyinPublicResolver.cleanVideo(["https://unknown.example/aweme/v1/playwm/"]) == nil)
-        let redNote = ShareLink.extract(from: "生活记录 https://xhslink.cn/o/example 好内容")!
+        let redNote = PlatformShareLink.extract(from: "生活记录 https://xhslink.cn/o/example 好内容")!
         precondition(redNote.platform == .xiaohongshu && redNote.url.path == "/o/example")
-        precondition(ShareLink.extract(from: "https://www.rednote.com/discovery/item/1234567890abcdef12345678")?.platform == .xiaohongshu)
-        let bili = ShareLink.extract(from: "【哔哩哔哩】 https://b23.tv/example正文")!
+        precondition(PlatformShareLink.extract(from: "https://www.rednote.com/discovery/item/1234567890abcdef12345678")?.platform == .xiaohongshu)
+        let bili = PlatformShareLink.extract(from: "【哔哩哔哩】 https://b23.tv/example正文")!
         precondition(bili.platform == .bilibili && bili.url.path == "/example")
         let reference = BilibiliResolver.parseReference(url: URL(string: "https://www.bilibili.com/zh-Hans/video/BV1xx411c7mD?p=3")!)
         precondition(reference?.part == 3 && reference?.id.value == "BV1xx411c7mD")
@@ -167,11 +167,11 @@ struct ResolverChecks {
     }
 
     private static func shareURL(in input: String) -> URL? {
-        ShareLink.extract(from: input)?.url
+        PlatformShareLink.extract(from: input)?.url
     }
 
     private static func checkExtraPlatform(_ input: String) async throws {
-        guard let link = ShareLink.extract(from: input) else { throw ClipnestError.invalidLink }
+        guard let link = PlatformShareLink.extract(from: input) else { throw ClipnestError.invalidLink }
         let post: Post
         switch link.platform {
         case .xiaohongshu: post = try await XiaohongshuResolver().resolve(link)

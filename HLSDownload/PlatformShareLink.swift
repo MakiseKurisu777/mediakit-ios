@@ -35,7 +35,7 @@ enum SharePlatform: String, Sendable {
     }
 }
 
-struct ShareLink: Equatable, Sendable {
+struct PlatformShareLink: Equatable, Sendable {
     let url: URL
     let platform: SharePlatform
 
@@ -68,7 +68,7 @@ struct ShareLink: Equatable, Sendable {
         guard (300...399).contains(response.statusCode),
               let location = response.value(forHTTPHeaderField: "Location"),
               let url = URL(string: location, relativeTo: current)?.absoluteURL,
-              ShareLink(url)?.platform == platform else { return nil }
+              PlatformShareLink(url)?.platform == platform else { return nil }
         return url
     }
 }

@@ -60,7 +60,7 @@ final class ClipnestModel {
 
     func parse() {
         guard !busy else { return }
-        guard let link = ShareLink.extract(from: input) else {
+        guard let link = PlatformShareLink.extract(from: input) else {
             notice = Notice(text: ClipnestError.invalidLink.localizedDescription, error: true)
             return
         }

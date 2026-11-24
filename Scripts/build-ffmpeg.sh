@@ -6,7 +6,8 @@ version=8.1.3
 checksum=7138d28c96d9d3e3af4ee3d8cad72741f8ffb40da90c1112235dea3ecd3178a3
 sdk="${1:-iphoneos}"
 case "$sdk" in
-    iphoneos) architecture=arm64; flags="-arch arm64 -miphoneos-version-min=17.0" ;;
+    iphoneos) architecture=arm64; flags="-arch arm64 -miphoneos-version-min=18.0" ;;
+    iphonesimulator) architecture="$(uname -m)"; flags="-arch $architecture -mios-simulator-version-min=18.0" ;;
     macosx) architecture="$(uname -m)"; flags="-arch $architecture" ;;
     *) printf 'Unsupported SDK: %s\n' "$sdk" >&2; exit 2 ;;
 esac
@@ -29,7 +30,7 @@ prefix="$scratch/install"
 mkdir "$scratch/obj"
 cd "$scratch/obj"
 options=()
-if [[ "$sdk" == iphoneos ]]; then options+=(--enable-cross-compile); fi
+if [[ "$sdk" != macosx ]]; then options+=(--enable-cross-compile); fi
 "$source/configure" \
     --prefix="$prefix" --cc="xcrun --sdk $sdk clang" --arch="$architecture" --target-os=darwin \
     --extra-cflags="$flags" --extra-ldflags="$flags" "${options[@]}" \

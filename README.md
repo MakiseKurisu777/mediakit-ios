@@ -1,36 +1,33 @@
-# Slate Stream · iPhone HLS 下载器
+# MediaKit
 
-Slate Stream 是一个原生 SwiftUI 下载器。内置浏览器支持多个标签页，每个标签页保留自己的网页和嗅探结果。选定清晰度后，App 在手机上下载分片并封装成独立 MP4。完成的视频可以在 App 中播放，也可以在系统「文件」的「我的 iPhone → Slate Stream → MP4」里找到。
+MediaKit 把 Slate Stream、Clipnest 和 Stillup 合并为一个原生 SwiftUI 媒体工具箱。iPhone 和 iPad 共用同一个 IPA，最低版本为 iOS / iPadOS 18。底部栏随时切换下载、提取和超分，新版系统使用 Liquid Glass，iPadOS 18 使用系统半透明材质。
 
-0.3.0 支持 iPhone 和 iPad。iPhone 的浏览器把地址和主要操作集中在底栏，向下浏览时收起，回滚或点击底部域名时展开。iPad 宽窗口把浏览工具栏和横向标签条放在顶部，较窄窗口使用紧凑底栏。播放器使用同一套按键和进度条，支持按压反馈、淡入淡出、全屏以及横竖屏请求。iPhone 从手动横屏退出播放器时保持该方向，设备旋转后恢复自动旋转。iPad 分屏等场合由系统管理窗口方向。
+- **下载**支持粘贴 HLS 地址，也可在内置多标签浏览器里选择并预览嗅探到的画质。下载完成后，MP4 可在 App 内播放，或在系统「文件」的「我的 iPhone／iPad → MediaKit → MP4」查看。右上角可新建文件夹。在视频菜单选择「移到文件夹」，或打开目标文件夹后开始下载。
+- **提取**支持抖音、小红书和 B 站的公开分享链接，可复制文案、预览并保存媒体。B 站支持可访问画质切换。抖音多动图图集逐项显示，平台提供动态轨时可预览并按 MP4 保存。平台仅提供静态图时可保存图片。
+- **超分**使用四款离线 Real-ESRGAN 模型，分别覆盖照片和动漫插画，支持 2×、4× 放大、滑块对比和 PNG 导出。
 
-0.2.0 在下载任务中显示按字节计算的速度。完成列表展示文件大小和时长，长按视频可查平均码率、分辨率、帧率和完成时间。播放器支持全屏和横竖屏切换。嗅探列表会解析 HLS 主清单、归并可匹配的分档并显示最高画质，打开画质详情可播放开头片段。独立清单缺少画质字段时，可点「比较画质」从首片读取分辨率和帧率。
+MediaKit 独立安装。要带入原 Slate Stream 的文件，可在系统「文件」里把视频复制到 MediaKit 的 MP4 目录，回 App 后列表会刷新。
 
-面向 iPhone、iOS 17 或更新版本，支持前台下载未加密的 HLS 点播。常见 MPEG-TS、fMP4、字节范围分片和默认的独立音轨均有处理路径。导出沿用原始编码。播放列表加密、直播、缺失分片或不能直接封装为 MP4 的流会显示失败原因。下载队列保存在当前会话内，完成的 MP4 保存在本地文件中。
+HLS 支持前台下载未加密的点播。常见 MPEG-TS、fMP4、字节范围分片和默认的独立音轨均有处理路径。导出沿用原始编码。播放列表加密、直播、缺失分片或无法封装为 MP4 时，任务会显示失败原因。
 
-0.1.1 使用 Safari 风格的移动端标识。分片遇到通用 TLS 握手错误时，App 会用新连接逐片补传，并保留这次任务已下载的完整分片。证书校验沿用系统设置，失败时可在下载任务里查看服务器域名和错误码。
+## 在 macOS 打包
 
-## 在 macOS 15 上打包
+使用 Xcode 26 或更新版本及 Python 3.11。在工程目录运行以下命令，生成 `Build/MediaKit-unsigned.ipa`。构建脚本会校验并编译 FFmpeg 8.1.3。
 
-1. 将整个工程解压到 macOS 分区。使用与系统小版本兼容的完整 Xcode。macOS 15.6 或更新的 15.x 可以用 Xcode 26.3，较早的 macOS 15 可查 Apple 兼容表选择 Xcode 16.x。第一次启动时让 Xcode 安装 iOS SDK。 [Apple 的 Xcode 兼容表](https://developer.apple.com/xcode/system-requirements/)
-2. 在工程目录打开终端，确认 `xcrun --sdk iphoneos --show-sdk-path` 能输出 SDK 路径，然后运行下方命令。
-
-   ```sh
-   bash Scripts/build-ipa.sh
-   ```
-
-3. 把 `Build/HLSDownload-unsigned.ipa` 拷回 Windows。此命令编译 iPhone 的 arm64 版本，并生成带标准 `Payload` 目录的 IPA。Xcode 16.x 或 26.x 可以构建面向 iOS 17 起的应用。iOS 27 上的安装和运行以真机结果为准。
-
-脚本首次运行会下载固定版本的 FFmpeg 8.1.3 源码、核对 SHA-256 并编译所需静态库。打开 Xcode 工程前也可以单独执行 `bash Scripts/build-ffmpeg.sh iphoneos`。若系统选择了仅命令行工具，可用 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer bash Scripts/build-ipa.sh` 指向实际安装的完整 Xcode。
+```sh
+bash Scripts/models.sh --convert
+bash Scripts/models.sh
+bash Scripts/build-ipa.sh
+```
 
 ## 从 Windows 用托管 macOS 打包
 
-工程自带 `.github/workflows/ios.yml`。把解压后的工程文件放入有 GitHub Actions 权限的仓库，保留隐藏的 `.github` 目录。从 **Actions → Build iPhone IPA → Run workflow** 手动构建。成功后下载 **HLSDownload-unsigned** 构建产物，解压得到 IPA。工作流在 Xcode 27 runner 上运行，全程无需提供 Apple ID 或签名证书。 [GitHub 的 macOS runner 列表](https://github.com/actions/runner-images#available-images)
+从 **Actions → Build MediaKit IPA → Run workflow** 手动构建。下载 **MediaKit-unsigned** 构建产物，解压得到 IPA。Apple ID 和签名证书只用于安装。 [GitHub 托管 macOS 环境](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
 
 ## Windows 爱思助手自签
 
 1. 用数据线连接 iPhone，解锁并按系统提示信任电脑。
-2. 在爱思助手「工具箱 → IPA 文件签名」添加 `HLSDownload-unsigned.ipa`，选择「使用 Apple ID 签名」并选中连接的设备。在爱思助手内完成 Apple ID 验证。
+2. 在爱思助手「工具箱 → IPA 文件签名」添加 `MediaKit-unsigned.ipa`，选择「使用 Apple ID 签名」并选中连接的设备。在爱思助手内完成 Apple ID 验证。
 3. 在爱思助手安装签名后生成的 IPA。按 iPhone 的提示启用「设置 → 隐私与安全性 → 开发者模式」，按系统指引重启并确认。若系统提示需信任开发者，按提示在「设置 → 通用 → VPN 与设备管理」操作。
 4. 免费账号的签名有效期通常为 7 天。到期前先把要保留的视频复制到 App 目录之外，再重新签名安装。 [爱思助手 IPA 签名教程](https://m.i4.cn/article/38195.html) · [Apple 开发者模式说明](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)
 
@@ -49,4 +46,4 @@ node Demo/serve.mjs
 
 ## 工程验证
 
-`Tests/PlaylistTests.swift` 覆盖清晰度、音轨、重写分片、字节范围、直播和加密过滤。托管构建会先运行这些检查。自带网页和样本使用生成的测试图形和音调。此工程还需在实际的 macOS Xcode 环境中完成 IPA 构建，并在 iOS 27 设备上验证安装、嗅探和导出。
+`Tests/PlaylistTests.swift` 覆盖清晰度、音轨、重写分片、字节范围、直播和加密过滤。`Tests/test-resolver.sh` 覆盖三平台解析及抖音静态、动态和仅有封面的混合图集。工作流还检查包内的 iPhone 和 iPad 设备族、最低系统版本和四款模型。

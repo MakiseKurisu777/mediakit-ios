@@ -23,7 +23,7 @@
         100000000000000000000028 = {isa = PBXBuildFile; fileRef = 200000000000000000000028; };
         200000000000000000000028 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Resolver.swift; sourceTree = "<group>"; };
         100000000000000000000029 = {isa = PBXBuildFile; fileRef = 200000000000000000000029; };
-        200000000000000000000029 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareLink.swift; sourceTree = "<group>"; };
+        200000000000000000000029 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlatformShareLink.swift; sourceTree = "<group>"; };
         10000000000000000000002A = {isa = PBXBuildFile; fileRef = 20000000000000000000002A; };
         20000000000000000000002A = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpscaleStyle.swift; sourceTree = "<group>"; };
         10000000000000000000002B = {isa = PBXBuildFile; fileRef = 20000000000000000000002B; };

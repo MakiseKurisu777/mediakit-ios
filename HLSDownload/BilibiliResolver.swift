@@ -7,7 +7,7 @@ struct BilibiliResolver {
 
     init(session: URLSession? = nil) { self.session = session ?? Self.session }
 
-    func resolve(_ link: ShareLink) async throws -> Post {
+    func resolve(_ link: PlatformShareLink) async throws -> Post {
         guard link.platform == platform else { throw ClipnestError.unsupportedPost }
         let reference = try await reference(for: link)
         let video: ResolvedVideo
@@ -64,7 +64,7 @@ struct BilibiliResolver {
         guard let id = reference.id.value else { throw ClipnestError.unsupportedPost }
         let key = reference.id.name == "aid" ? "av" + id : id
         guard var current = URL(string: "https://m.bilibili.com/video/\(key)?p=\(reference.part)"),
-              let link = ShareLink(current) else { throw ClipnestError.unsupportedPost }
+              let link = PlatformShareLink(current) else { throw ClipnestError.unsupportedPost }
         for _ in 0..<3 {
             var mobileRequest = request(current)
             if let quality, current.host == "m.bilibili.com" {
@@ -135,7 +135,7 @@ struct BilibiliResolver {
                     isDemo: false, platform: platform, videoVariants: variants)
     }
 
-    private func reference(for link: ShareLink) async throws -> Reference {
+    private func reference(for link: PlatformShareLink) async throws -> Reference {
         var current = link.url
         for _ in 0..<4 {
             if let reference = Self.parseReference(url: current) { return reference }
@@ -152,7 +152,7 @@ struct BilibiliResolver {
     }
 
     static func parseReference(url: URL) -> Reference? {
-        guard ShareLink(url)?.platform == .bilibili, url.host?.hasSuffix("bilibili.com") == true else { return nil }
+        guard PlatformShareLink(url)?.platform == .bilibili, url.host?.hasSuffix("bilibili.com") == true else { return nil }
         let parts = url.pathComponents.filter { $0 != "/" }
         let key: String
         if parts.count == 2, parts[0] == "video" {
