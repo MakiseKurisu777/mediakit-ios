@@ -48,7 +48,7 @@ private struct DownloadList: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var searchFocused: Bool
     @State private var filter = ""
-    @State private var editing = EditMode.inactive
+    @State private var isEditing = false
     @State private var selection: Set<URL> = []
     @State private var showPaste = false
     @State private var pasteText = ""
@@ -60,7 +60,6 @@ private struct DownloadList: View {
     @State private var deleteTarget: DownloadLibrary.Movie?
     @State private var moveRequest: MoveRequest?
 
-    private var isEditing: Bool { editing.isEditing }
     private var query: String { filter.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private var downloads: [DownloadLibrary.Entry] {
@@ -80,16 +79,15 @@ private struct DownloadList: View {
     private var empty: Bool { downloads.isEmpty && completed.isEmpty && folders.isEmpty }
 
     var body: some View {
-        List(selection: isEditing ? $selection : nil) {
+        List {
             if !empty || !query.isEmpty {
                 searchField
                     .listRowSeparator(.hidden)
-                    .selectionDisabled()
             }
             if !downloads.isEmpty {
                 Section("下载任务") {
                     ForEach(downloads) { entry in
-                        taskRow(entry).selectionDisabled()
+                        taskRow(entry)
                     }
                 }
             }
@@ -98,7 +96,6 @@ private struct DownloadList: View {
                     ForEach(folders) { destination in
                         NavigationLink(value: destination) { folderRow(destination) }
                             .disabled(isEditing)
-                            .selectionDisabled()
                             .accessibilityIdentifier("folder.\(destination.name)")
                     }
                 }
@@ -107,7 +104,7 @@ private struct DownloadList: View {
                 Section(folder == nil ? "已完成" : "视频") {
                     ForEach(completed) { movie in
                         movieRow(movie)
-                            .tag(movie.id)
+                            .listRowBackground(selection.contains(movie.id) ? appTint.opacity(0.09) : Color.white)
                             .accessibilityIdentifier("movie.\(movie.title)")
                             .task(id: movie) { await library.loadMetadata(for: movie) }
                     }
@@ -125,7 +122,6 @@ private struct DownloadList: View {
         .navigationTitle(folder?.name ?? "下载")
         .navigationBarTitleDisplayMode(folder == nil ? .large : .inline)
         .toolbar { toolbar }
-        .environment(\.editMode, $editing)
         .sheet(item: $request) { StreamPicker(request: $0, library: library, queued: {}) }
         .sheet(item: $moveRequest) { request in
             MoveMoviesSheet(library: library, movies: request.movies) { moved in
@@ -267,7 +263,23 @@ private struct DownloadList: View {
     private func movieRow(_ movie: DownloadLibrary.Movie) -> some View {
         HStack(spacing: 4) {
             if isEditing {
-                movieLabel(movie)
+                let selected = selection.contains(movie.id)
+                Button {
+                    if selected { selection.remove(movie.id) }
+                    else { selection.insert(movie.id) }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(selected ? appTint : Color.secondary)
+                            .frame(width: 30)
+                            .accessibilityHidden(true)
+                        movieLabel(movie)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
             } else {
                 Button { preview = movie } label: { movieLabel(movie) }
                     .buttonStyle(.plain)
@@ -366,8 +378,9 @@ private struct DownloadList: View {
     }
 
     private func setEditing(_ enabled: Bool) {
+        searchFocused = false
         withAnimation(reduceMotion ? nil : .default) {
-            editing = enabled ? .active : .inactive
+            isEditing = enabled
             if !enabled { selection.removeAll() }
         }
     }
