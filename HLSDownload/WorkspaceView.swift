@@ -269,7 +269,7 @@ struct WorkspaceView: View {
                     .frame(maxWidth: .infinity, minHeight: 26)
             }
             .disabled(workspace.busy || workspace.saved)
-            ShareLink(item: result.file.url, preview: SharePreview("Stillup · \(result.size.label)")) {
+            ShareLink(item: result.file.url, preview: SharePreview("MediaKit · \(result.size.label)")) {
                 Label("分享 PNG", systemImage: "square.and.arrow.up")
                     .frame(maxWidth: .infinity, minHeight: 26)
             }

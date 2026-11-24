@@ -70,7 +70,7 @@ actor Upscaler {
 
         try Task.checkCancellation()
         guard let fullImage = canvas.makeImage() else { throw StillupError.insufficientMemory }
-        let file = try TemporaryImage(filename: "Stillup-\(output.width)x\(output.height).png")
+        let file = try TemporaryImage(filename: "MediaKit-\(output.width)x\(output.height).png")
         try ImageFiles.writePNG(fullImage, to: file.url)
         try Task.checkCancellation()
         let preview = try ImageFiles.thumbnail(ImageFiles.source(file.url), maxEdge: min(output.longEdge, ImageFiles.previewLimit))

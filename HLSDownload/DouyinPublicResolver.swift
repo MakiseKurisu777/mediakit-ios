@@ -46,7 +46,11 @@ struct DouyinPublicResolver {
         guard response.statusCode == 200, let html = String(data: data, encoding: .utf8) else {
             throw ClipnestError.publicShareUnavailable
         }
-        return try Self.parsePage(html, id: reference.id, expectsImages: reference.kind != "video")
+        do {
+            return try Self.parsePage(html, id: reference.id, expectsImages: reference.kind != "video")
+        } catch ClipnestError.publicShareUnavailable where reference.kind == "note" {
+            return try await slides(reference)
+        }
     }
 
     private func slides(_ reference: Reference) async throws -> Post {

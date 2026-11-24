@@ -353,11 +353,15 @@ enum MediaLibrary {
         let images = (1...4).compactMap { index in
             Bundle.main.url(forResource: "sample-\(index)", withExtension: "jpg", subdirectory: "Demo")
         }.map { MediaSource(urls: [$0]) }
+        let clip = Bundle.main.url(forResource: "sample", withExtension: "mp4", subdirectory: "Demo")
+            .map { MediaSource(urls: [$0]) }
         if album, images.count == 4 {
-            return Post(id: "demo-album", author: "MediaKit", caption: "把山间的光收进相册。\n#山野 #周末记录", media: .album(images.map { AlbumItem(image: $0) }), isDemo: true)
+            let items = images.enumerated().map { index, image in
+                AlbumItem(image: image, video: index == 3 ? clip : nil)
+            }
+            return Post(id: "demo-album", author: "MediaKit", caption: "把山间的光收进相册。\n#山野 #周末记录", media: .album(items), isDemo: true)
         }
-        guard let clip = Bundle.main.url(forResource: "sample", withExtension: "mp4", subdirectory: "Demo"),
-              let cover = images.first else { return nil }
-        return Post(id: "demo-video", author: "MediaKit", caption: "日落以后，山的轮廓还留在窗外。\n#日落 #山野", media: .video(source: MediaSource(urls: [clip]), cover: cover, duration: 4), isDemo: true)
+        guard let clip, let cover = images.first else { return nil }
+        return Post(id: "demo-video", author: "MediaKit", caption: "日落以后，山的轮廓还留在窗外。\n#日落 #山野", media: .video(source: clip, cover: cover, duration: 4), isDemo: true)
     }
 }

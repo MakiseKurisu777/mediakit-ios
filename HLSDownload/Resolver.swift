@@ -104,7 +104,7 @@ enum ClipnestError: LocalizedError, Equatable {
         case .upstreamChanged: "解析服务未能读取抖音数据，请检查服务是否有更新。"
         case .timeout: "解析等待超时，请稍后重试。"
         case .mediaUnavailable: "暂时无法取得媒体文件。请重新解析链接后重试。"
-        case .photosDenied: "请在系统设置中允许 Clipnest 添加照片和视频。"
+        case .photosDenied: "请在系统设置中允许 MediaKit 添加照片和视频。"
         case .publicShareUnavailable: "平台暂时没有返回可下载的内容，请稍后重试。"
         case .xiaohongshuUnavailable: "小红书暂时无法读取这篇笔记。请在 App 内重新复制分享链接后重试。"
         case .bilibiliPartUnavailable: "链接所指的分 P 不存在或已移除。"

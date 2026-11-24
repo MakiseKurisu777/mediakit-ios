@@ -9,7 +9,7 @@ final class TemporaryImage: @unchecked Sendable {
 
     init(filename: String) throws {
         directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Stillup-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("MediaKit-\(UUID().uuidString)", isDirectory: true)
         url = directory.appendingPathComponent(filename)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
     }
@@ -92,11 +92,11 @@ enum StillupError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .unreadableImage: "无法读取这张图片。请重新选择一张照片。"
-        case .missingModel: "找不到所选模型，请重新安装完整的 Stillup。"
+        case .missingModel: "找不到所选模型，请重新安装完整的 MediaKit。"
         case .predictionFailed: "所选模型未能处理这张图。可以试试快速模型。"
         case .insufficientMemory: "设备暂时无法处理这么大的图片。请试试 2× 或更小的图片。"
         case .exportFailed: "写入结果失败，请检查设备的可用空间。"
-        case .photosAccess: "请在设置中允许 Stillup 添加照片，或使用分享按钮导出。"
+        case .photosAccess: "请在设置中允许 MediaKit 添加照片，或使用分享按钮导出。"
         }
     }
 }
