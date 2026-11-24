@@ -39,7 +39,6 @@ print(next((item for item in types if item["name"] == preferred), types[-1])["id
     device="$(xcrun simctl create "MediaKit $family" "$type" "$runtime")"
     xcrun simctl boot "$device"
     xcrun simctl bootstatus "$device" -b
-    xcrun simctl status_bar "$device" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --batteryState unplugged --batteryLevel 100
     xcrun simctl install "$device" "$app"
     container="$(xcrun simctl get_app_container "$device" "$bundle" data)"
     mkdir -p "$container/Documents/MP4/示例文件夹"
