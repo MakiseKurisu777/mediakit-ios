@@ -112,7 +112,7 @@ struct StreamPicker: View {
 
     private func details(for choice: StreamChoice) -> some View {
         StreamDetails(choice: choice, request: request, downloader: library.downloader) {
-            library.enqueue(choice, context: request.context, title: request.title)
+            library.enqueue(choice, context: request.context, title: request.title, folder: request.folder)
             dismiss()
             queued()
         }

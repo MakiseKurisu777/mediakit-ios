@@ -4,10 +4,11 @@ import WebKit
 struct BrowserScreen: View {
     @ObservedObject var tabs: BrowserTabs
     let library: DownloadLibrary
+    let folder: DownloadLibrary.Folder?
 
     var body: some View {
         if let active = tabs.active {
-            BrowserTabScreen(browser: active, tabs: tabs, library: library).id(active.id)
+            BrowserTabScreen(browser: active, tabs: tabs, library: library, folder: folder).id(active.id)
         }
     }
 }
@@ -16,6 +17,7 @@ struct BrowserTabScreen: View {
     @ObservedObject var browser: BrowserModel
     @ObservedObject var tabs: BrowserTabs
     let library: DownloadLibrary
+    let folder: DownloadLibrary.Folder?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var editingAddress: Bool
@@ -346,7 +348,7 @@ struct BrowserTabScreen: View {
             guard showCandidates, pending else { return }
             let pageTitle = browser.pageTitle
             selected = StreamRequest(url: candidate.url, title: pageTitle.isEmpty ? candidate.displayName : pageTitle,
-                                     context: context, choices: reports[candidate.url]?.entry?.choices)
+                                     context: context, choices: reports[candidate.url]?.entry?.choices, folder: folder)
             pending = false
         }
     }

@@ -1,4 +1,4 @@
-name: Build iPhone IPA
+name: Build MediaKit IPA
 
 on:
   workflow_dispatch:
@@ -6,10 +6,13 @@ on:
       runner:
         description: macOS build environment
         type: choice
-        default: xcode-27
+        default: macos-26
         options:
           - xcode-27
           - macos-26
+      slides_sample:
+        description: Optional public Douyin album to verify
+        type: string
 
 permissions:
   contents: read
@@ -26,6 +29,23 @@ jobs:
         run: |
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/cache@v4
+        id: models
+        with:
+          path: .build/models/*.mlpackage
+          key: mediakit-coreml-v1-${{ hashFiles('Scripts/convert_models.py', 'Scripts/models.sh') }}
+      - name: Convert Real-ESRGAN models
+        if: steps.models.outputs.cache-hit != 'true'
+        run: bash Scripts/models.sh --convert
+      - name: Compile Core ML resources
+        run: bash Scripts/models.sh
+      - uses: actions/cache@v4
+        with:
+          path: Build/FFmpeg-iphoneos
+          key: mediakit-ffmpeg-${{ inputs.runner }}-${{ hashFiles('Scripts/build-ffmpeg.sh') }}
       - name: Test HLS playlist parsing
         run: |
           mkdir -p Build
@@ -38,17 +58,29 @@ jobs:
           swiftc -import-objc-header Media/Remux.h HLSDownload/HLS.swift HLSDownload/Downloader.swift \
             Tests/TransportTests.swift Build/TransportRemuxStub.o -o Build/TransportTests
           Build/TransportTests
-      - name: Build unsigned iPhone IPA
+      - name: Test share link resolution
+        run: bash Tests/test-resolver.sh
+      - name: Build unsigned iPhone and iPad IPA
         run: bash Scripts/build-ipa.sh
       - name: Verify iPhone and iPad bundle configuration
         run: |
-          plist=Build/Products/Release-iphoneos/HLSDownload.app/Info.plist
+          app=Build/Products/Release-iphoneos/MediaKit.app
+          plist="$app/Info.plist"
           test "$(/usr/libexec/PlistBuddy -c 'Print :UIDeviceFamily:0' "$plist")" = 1
           test "$(/usr/libexec/PlistBuddy -c 'Print :UIDeviceFamily:1' "$plist")" = 2
-          test "$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$plist")" = 17.0
+          test "$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$plist")" = 18.0
+          for model in PhotoDetail PhotoFast AnimeDetail AnimeFast; do
+            test -f "$app/Models/$model.mlmodelc/metadata.json"
+          done
           /usr/libexec/PlistBuddy -c 'Print :UISupportedInterfaceOrientations~ipad' "$plist"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: HLSDownload-unsigned
-          path: Build/HLSDownload-unsigned.ipa
+          name: MediaKit-unsigned
+          path: Build/MediaKit-unsigned.ipa
           if-no-files-found: error
+          compression-level: 0
+      - name: Verify a live Douyin album
+        if: inputs.slides_sample != ''
+        env:
+          MEDIAKIT_SLIDES_SAMPLE: ${{ inputs.slides_sample }}
+        run: bash Tests/test-resolver.sh --slides "$MEDIAKIT_SLIDES_SAMPLE"

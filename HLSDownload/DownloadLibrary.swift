@@ -13,6 +13,7 @@ final class DownloadLibrary: ObservableObject {
         let title: String
         let choice: StreamChoice
         let context: RequestContext
+        let folder: Folder?
         var state: State = .queued
         var bytesPerSecond: Int64 = 0
 
@@ -29,10 +30,16 @@ final class DownloadLibrary: ObservableObject {
         }
     }
 
+    struct Folder: Identifiable, Hashable {
+        let name: String
+        var id: String { name }
+    }
+
     struct Movie: Identifiable, Hashable {
         let url: URL
         let size: Int
         let date: Date
+        var folder: Folder? = nil
         var title: String { url.deletingPathExtension().lastPathComponent }
         var id: URL { url }
     }
@@ -75,19 +82,21 @@ final class DownloadLibrary: ObservableObject {
 
     @Published private(set) var entries: [Entry] = []
     @Published private(set) var movies: [Movie] = []
+    @Published private(set) var folders: [Folder] = []
     @Published private(set) var metadata: [Movie: MovieMetadata] = [:]
     @Published var error: String?
     let downloader = HLSDownloader()
     private let staging = FileManager.default.temporaryDirectory.appendingPathComponent("HLS-Staging", isDirectory: true)
     private var active: (id: UUID, task: Task<Void, Never>)?
+    private var activeDestination: URL?
 
     init() {
         try? FileManager.default.removeItem(at: staging)
         refresh()
     }
 
-    func enqueue(_ choice: StreamChoice, context: RequestContext, title: String) {
-        entries.append(Entry(title: Self.cleanTitle(title), choice: choice, context: context))
+    func enqueue(_ choice: StreamChoice, context: RequestContext, title: String, folder: Folder? = nil) {
+        entries.append(Entry(title: Self.cleanTitle(title), choice: choice, context: context, folder: folder))
         startNext()
     }
 
@@ -117,22 +126,73 @@ final class DownloadLibrary: ObservableObject {
         }
     }
 
+    func createFolder(named value: String) -> Folder? {
+        let name = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let forbidden = CharacterSet(charactersIn: "/\\:*?\"<>|").union(.controlCharacters)
+        guard !name.isEmpty, !name.hasPrefix("."), name.utf8.count <= 200,
+              name.rangeOfCharacter(from: forbidden) == nil else {
+            error = "请输入有效的文件夹名称。"
+            return nil
+        }
+        let folder = Folder(name: name)
+        do {
+            let location = try moviesFolder().appendingPathComponent(name, isDirectory: true)
+            guard !FileManager.default.fileExists(atPath: location.path) else {
+                error = "已经有同名的文件或文件夹。"
+                return nil
+            }
+            try FileManager.default.createDirectory(at: location, withIntermediateDirectories: false)
+            refresh()
+            return folder
+        } catch {
+            self.error = "无法新建文件夹。\(error.localizedDescription)"
+            return nil
+        }
+    }
+
+    func move(_ movie: Movie, to folder: Folder?) {
+        guard movies.contains(movie), movie.folder != folder else { return }
+        do {
+            // Keep both copies when the destination already contains a movie with this name.
+            let destination = try nextDestination(for: Self.cleanTitle(movie.title), in: folder)
+            try FileManager.default.moveItem(at: movie.url, to: destination)
+            refresh()
+        } catch {
+            self.error = "无法移动视频。\(error.localizedDescription)"
+        }
+    }
+
     func refresh() {
         do {
-            let urls = try FileManager.default.contentsOfDirectory(at: moviesFolder(),
-                        includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey],
-                        options: [.skipsHiddenFiles])
-            movies = urls.compactMap { url in
-                guard url.pathExtension.lowercased() == "mp4",
-                      let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]),
-                      values.isRegularFile == true else { return nil }
-                return Movie(url: url, size: values.fileSize ?? 0, date: values.contentModificationDate ?? .distantPast)
-            }.sorted { $0.date > $1.date }
+            let root = try children(of: moviesFolder())
+            let subfolders: [(Folder, URL)] = root.compactMap { url in
+                guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                      values.isDirectory == true, values.isSymbolicLink != true else { return nil }
+                return (Folder(name: url.lastPathComponent), url)
+            }
+            folders = subfolders.map { $0.0 }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            let nested = subfolders.flatMap { folder, url in
+                (try? children(of: url))?.compactMap { movie(at: $0, in: folder) } ?? []
+            }
+            movies = (root.compactMap { movie(at: $0, in: nil) } + nested).sorted { $0.date > $1.date }
             let files = Set(movies)
             metadata = metadata.filter { files.contains($0.key) }
         } catch {
             self.error = "无法读取视频目录。\(error.localizedDescription)"
         }
+    }
+
+    private func children(of directory: URL) throws -> [URL] {
+        try FileManager.default.contentsOfDirectory(at: directory,
+            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey],
+            options: .skipsHiddenFiles)
+    }
+
+    private func movie(at url: URL, in folder: Folder?) -> Movie? {
+        guard url.pathExtension.lowercased() == "mp4",
+              let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]),
+              values.isRegularFile == true else { return nil }
+        return Movie(url: url, size: values.fileSize ?? 0, date: values.contentModificationDate ?? .distantPast, folder: folder)
     }
 
     func loadMetadata(for movie: Movie) async {
@@ -161,8 +221,10 @@ final class DownloadLibrary: ObservableObject {
         }
         defer { sampler.cancel() }
         do {
+            let destination = try nextDestination(for: entry.title, in: entry.folder)
+            activeDestination = destination
             try await downloader.download(entry.choice, context: entry.context,
-                                          destination: nextDestination(for: entry.title),
+                                          destination: destination,
                                           stagedAt: staging.appendingPathComponent(entry.id.uuidString, isDirectory: true),
                                           rate: rate,
                                           progress: { [weak self] complete, total in
@@ -178,6 +240,7 @@ final class DownloadLibrary: ObservableObject {
             let cancelled = Task.isCancelled || error is CancellationError
             update(entry.id, to: cancelled ? .cancelled : .failed(error.localizedDescription))
         }
+        activeDestination = nil
         active = nil
         startNext()
     }
@@ -207,11 +270,23 @@ final class DownloadLibrary: ObservableObject {
         return folder
     }
 
-    private func nextDestination(for title: String) throws -> URL {
-        let folder = try moviesFolder()
+    private func nextDestination(for title: String, in selection: Folder?) throws -> URL {
+        let root = try moviesFolder()
+        let folder: URL
+        if let selection {
+            let location = root.appendingPathComponent(selection.name, isDirectory: true)
+            let values = try location.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard values.isDirectory == true, values.isSymbolicLink != true else {
+                throw CocoaError(.fileNoSuchFile)
+            }
+            folder = location
+        } else {
+            folder = root
+        }
         var result = folder.appendingPathComponent(title + ".mp4")
         var suffix = 2
-        while FileManager.default.fileExists(atPath: result.path) {
+        while FileManager.default.fileExists(atPath: result.path) ||
+                activeDestination?.path.caseInsensitiveCompare(result.path) == .orderedSame {
             result = folder.appendingPathComponent("\(title) (\(suffix)).mp4")
             suffix += 1
         }
