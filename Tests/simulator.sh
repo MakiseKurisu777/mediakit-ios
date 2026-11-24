@@ -25,6 +25,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
+verify_movies() {
+    local container
+    container="$(xcrun simctl get_app_container "$device" "$bundle" data 2>/dev/null)" || return 1
+    local movies="$container/Documents/MP4"
+    [[ ! -e "$movies/Interview A.mp4" && ! -e "$movies/Interview B.mp4" ]] &&
+        cmp -s "$original" "$movies/Archive/Interview A.mp4" &&
+        cmp -s "$sample" "$movies/Archive/Interview A (2).mp4" &&
+        cmp -s "$sample" "$movies/Archive/Interview B.mp4"
+}
+
 failures=0
 for family in iPhone iPad; do
     runtime="$(xcrun simctl list -j runtimes available | python3 -c '
@@ -61,14 +71,25 @@ print(next((item for item in types if item["name"] == preferred), types[-1])["id
     cp "$sample" "$movies/Interview A.mp4"
 
     result="$root/Build/$family.xcresult"
-    if "${xcode[@]}" -destination "id=$device" -parallel-testing-enabled NO \
-        -resultBundlePath "$result" test-without-building; then
-        test ! -e "$movies/Interview A.mp4"
-        test ! -e "$movies/Interview B.mp4"
-        cmp "$original" "$movies/Archive/Interview A.mp4"
-        cmp "$sample" "$movies/Archive/Interview A (2).mp4"
-        cmp "$sample" "$movies/Archive/Interview B.mp4"
-        printf 'Verified both moved files and the original same-name file on %s.\n' "$family"
+    "${xcode[@]}" -destination "id=$device" -parallel-testing-enabled NO \
+        -resultBundlePath "$result" test-without-building &
+    test_pid=$!
+    disk_verified=0
+    # Xcode can replace or remove the tested app's data container during test cleanup.
+    while kill -0 "$test_pid" 2>/dev/null; do
+        if verify_movies; then
+            disk_verified=1
+            break
+        fi
+        sleep 2
+    done
+    if wait "$test_pid"; then
+        if [[ "$disk_verified" = 1 ]] || verify_movies; then
+            printf 'Verified both moved files and the original same-name file on %s.\n' "$family"
+        else
+            printf 'Could not verify moved files in the active %s simulator container.\n' "$family" >&2
+            failures=$((failures + 1))
+        fi
     else
         failures=$((failures + 1))
     fi
