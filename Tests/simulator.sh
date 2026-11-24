@@ -4,21 +4,18 @@ cd "$(dirname "$0")/.."
 
 root="$PWD"
 bundle=local.mediakit.ios
-bash Scripts/build-ffmpeg.sh iphonesimulator
-xcodebuild -project MediaKit.xcodeproj -target MediaKit -configuration Debug \
+prefix="$root/Build/FFmpeg-iphonesimulator"
+if [[ ! -f "$prefix/lib/libavformat.a" ]]; then
+    bash Scripts/build-ffmpeg.sh iphonesimulator
+fi
+derived="$root/Build/Simulator"
+xcode=(xcodebuild -project MediaKit.xcodeproj -scheme MediaKit -derivedDataPath "$derived"
     -sdk iphonesimulator "ARCHS=$(uname -m)" 'SUPPORTED_PLATFORMS=iphonesimulator' \
-    "FFMPEG_PREFIX=$root/Build/FFmpeg-iphonesimulator" \
-    "SYMROOT=$root/Build/Simulator" "OBJROOT=$root/Build/SimulatorObjects" \
-    CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
-app="$root/Build/Simulator/Debug-iphonesimulator/MediaKit.app"
+    "FFMPEG_PREFIX=$prefix")
+"${xcode[@]}" -configuration Debug -destination 'generic/platform=iOS Simulator' build-for-testing
+app="$derived/Build/Products/Debug-iphonesimulator/MediaKit.app"
 
 mkdir -p Build/Previews
-runtime="$(xcrun simctl list -j runtimes available | python3 -c '
-import json, sys
-runtimes = [item for item in json.load(sys.stdin)["runtimes"] if item["isAvailable"] and item["name"].startswith("iOS ")]
-print(max(runtimes, key=lambda item: tuple(map(int, item["version"].split("."))))["identifier"])
-')"
-
 device=
 cleanup() {
     if [[ -n "$device" ]]; then
@@ -28,25 +25,55 @@ cleanup() {
 }
 trap cleanup EXIT
 
+failures=0
 for family in iPhone iPad; do
-    type="$(xcrun simctl list -j devicetypes | python3 -c '
+    runtime="$(xcrun simctl list -j runtimes available | python3 -c '
 import json, sys
 family = sys.argv[1]
-preferred = {"iPhone": "iPhone 17 Pro Max", "iPad": "iPad Pro 11-inch (M5)"}[family]
+runtimes = [item for item in json.load(sys.stdin)["runtimes"] if item["isAvailable"] and item["name"].startswith("iOS ")]
+older = [item for item in runtimes if item["version"].startswith("18.")] if family == "iPad" else []
+print(max(older or runtimes, key=lambda item: tuple(map(int, item["version"].split("."))))["identifier"])
+' "$family")"
+    type="$(xcrun simctl list -j devicetypes | python3 -c '
+import json, sys
+family, runtime = sys.argv[1:]
+preferred = "iPhone 17 Pro Max"
+if family == "iPad":
+    preferred = "iPad Pro (11-inch) (3rd generation)" if ".iOS-18-" in runtime else "iPad Pro 11-inch (M5)"
 types = [item for item in json.load(sys.stdin)["devicetypes"] if item["name"].startswith(family)]
 print(next((item for item in types if item["name"] == preferred), types[-1])["identifier"])
-' "$family")"
+' "$family" "$runtime")"
+    printf 'UI test destination: %s %s\n' "$family" "$runtime"
     device="$(xcrun simctl create "MediaKit $family" "$type" "$runtime")"
     xcrun simctl boot "$device"
     xcrun simctl bootstatus "$device" -b
     xcrun simctl install "$device" "$app"
     container="$(xcrun simctl get_app_container "$device" "$bundle" data)"
-    mkdir -p "$container/Documents/MP4/示例文件夹"
-    cp HLSDownload/Demo/sample.mp4 "$container/Documents/MP4/示例视频.mp4"
-    xcrun simctl launch "$device" "$bundle"
-    sleep 3
-    xcrun simctl io "$device" screenshot "Build/Previews/$family.png"
-    xcrun simctl terminate "$device" "$bundle"
+    movies="$container/Documents/MP4"
+    mkdir -p "$movies/Archive"
+    sample=HLSDownload/Demo/sample.mp4
+    for index in $(seq 1 30); do
+        cp "$sample" "$movies/Sample $index.mp4"
+    done
+    cp "$sample" "$movies/Archive/Interview A.mp4"
+    cp "$sample" "$movies/Interview B.mp4"
+    cp "$sample" "$movies/Interview A.mp4"
+
+    result="$root/Build/$family.xcresult"
+    if "${xcode[@]}" -destination "id=$device" -parallel-testing-enabled NO \
+        -resultBundlePath "$result" test-without-building; then
+        test ! -e "$movies/Interview A.mp4"
+        test ! -e "$movies/Interview B.mp4"
+        cmp "$sample" "$movies/Archive/Interview A.mp4"
+        cmp "$sample" "$movies/Archive/Interview A (2).mp4"
+        cmp "$sample" "$movies/Archive/Interview B.mp4"
+        printf 'Verified both moved files and the original same-name file on %s.\n' "$family"
+    else
+        failures=$((failures + 1))
+    fi
+    xcrun xcresulttool export attachments --path "$result" --output-path "$root/Build/Previews/$family" || true
     cleanup
     device=
 done
+
+test "$failures" = 0

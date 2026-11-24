@@ -5,10 +5,14 @@ struct BrowserScreen: View {
     @ObservedObject var tabs: BrowserTabs
     let library: DownloadLibrary
     let folder: DownloadLibrary.Folder?
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        if let active = tabs.active {
-            BrowserTabScreen(browser: active, tabs: tabs, library: library, folder: folder).id(active.id)
+        NavigationStack {
+            if let active = tabs.active {
+                BrowserTabScreen(browser: active, tabs: tabs, library: library, folder: folder,
+                                 close: { dismiss() }).id(active.id)
+            }
         }
     }
 }
@@ -18,7 +22,7 @@ struct BrowserTabScreen: View {
     @ObservedObject var tabs: BrowserTabs
     let library: DownloadLibrary
     let folder: DownloadLibrary.Folder?
-    @Environment(\.dismiss) private var dismiss
+    let close: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var editingAddress: Bool
     @State private var address = ""
@@ -35,17 +39,24 @@ struct BrowserTabScreen: View {
     var body: some View {
         GeometryReader { geometry in
             let wide = UIDevice.current.userInterfaceIdiom == .pad && geometry.size.width >= 740
-            webpage
-                .safeAreaInset(edge: wide ? .top : .bottom, spacing: 0) {
-                    if wide {
-                        wideToolbar
-                    } else if browser.toolbarCollapsed {
+            VStack(spacing: 0) {
+                if wide { wideToolbar }
+                webpage.frame(maxWidth: .infinity, maxHeight: .infinity)
+                if !wide {
+                    if browser.toolbarCollapsed {
                         collapsedToolbar
                     } else {
                         compactToolbar
                     }
                 }
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: browser.toolbarCollapsed)
+            }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: browser.toolbarCollapsed)
+            .navigationTitle("浏览器")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(wide ? .hidden : .visible, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { closeButton }
+            }
         }
         .background(Color.white)
         .tint(appTint)
@@ -63,7 +74,7 @@ struct BrowserTabScreen: View {
             comparing = false
             if returnToDownloads {
                 returnToDownloads = false
-                dismiss()
+                close()
             }
         }) { candidates }
         .sheet(isPresented: $showTabs) { BrowserTabList(tabs: tabs) }
@@ -79,7 +90,7 @@ struct BrowserTabScreen: View {
                                 .font(.system(size: 39, weight: .light))
                                 .foregroundStyle(.tertiary)
                             Text("打开视频网页").font(.title3.bold())
-                            Button("输入网址", action: editAddress).buttonStyle(PressFeedback())
+                            Button("输入网址", action: editAddress).buttonStyle(.borderedProminent)
                         }
                         .padding(24)
                         .multilineTextAlignment(.center)
@@ -95,7 +106,7 @@ struct BrowserTabScreen: View {
 
     private var compactToolbar: some View {
         HStack(spacing: 4) {
-            browserButton("chevron.left", title: "后退") { browser.view.goBack() }
+            browserButton("chevron.left", title: "网页后退") { browser.view.goBack() }
                 .disabled(!browser.canGoBack)
             addressButton
             downloadButton
@@ -116,7 +127,7 @@ struct BrowserTabScreen: View {
             }
             .font(.footnote.weight(.medium))
             .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, minHeight: 32)
+            .frame(maxWidth: .infinity, minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(PressFeedback())
@@ -129,11 +140,10 @@ struct BrowserTabScreen: View {
     private var wideToolbar: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                Button { dismiss() } label: {
-                    Label("下载列表", systemImage: "tray")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 9).frame(minHeight: 44)
-                }.buttonStyle(PressFeedback())
+                closeButton
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 6)
+                    .frame(minHeight: 44)
                 browserButton("chevron.left", title: "后退") { browser.view.goBack() }.disabled(!browser.canGoBack)
                 browserButton("chevron.right", title: "前进") { browser.view.goForward() }.disabled(!browser.canGoForward)
                 addressButton
@@ -166,6 +176,12 @@ struct BrowserTabScreen: View {
         }.background(Color.white)
     }
 
+    private var closeButton: some View {
+        Button("完成", action: close)
+            .accessibilityLabel("关闭浏览器")
+            .accessibilityIdentifier("browser.close")
+    }
+
     private var addressButton: some View {
         Button(action: editAddress) {
             HStack(spacing: 7) {
@@ -181,6 +197,7 @@ struct BrowserTabScreen: View {
         .buttonStyle(PressFeedback())
         .accessibilityLabel("编辑网页地址")
         .accessibilityValue(browser.view.url?.host ?? "")
+        .accessibilityIdentifier("browser.address")
     }
 
     private var downloadButton: some View {
@@ -203,7 +220,6 @@ struct BrowserTabScreen: View {
 
     private var actionsMenu: some View {
         Menu {
-            Button { dismiss() } label: { Label("返回下载列表", systemImage: "tray") }
             Button { showTabs = true } label: {
                 Label("标签页（\(tabs.tabs.count)）", systemImage: "square.on.square")
             }

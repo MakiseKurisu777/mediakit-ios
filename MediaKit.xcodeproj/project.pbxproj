@@ -4,6 +4,58 @@
     classes = {};
     objectVersion = 56;
     objects = {
+        100000000000000000000033 = {isa = PBXBuildFile; fileRef = 200000000000000000000033; };
+        200000000000000000000033 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadList.swift; sourceTree = "<group>"; };
+        A00000000000000000000001 = {isa = PBXBuildFile; fileRef = A00000000000000000000002; };
+        A00000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/MediaKitUITests.swift; sourceTree = SOURCE_ROOT; };
+        A00000000000000000000003 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MediaKitUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+        A00000000000000000000004 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A00000000000000000000001); runOnlyForDeploymentPostprocessing = 0; };
+        A00000000000000000000005 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+        A00000000000000000000006 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+        A00000000000000000000007 = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = A00000000000000000000008;
+            buildPhases = (A00000000000000000000004, A00000000000000000000005, A00000000000000000000006);
+            buildRules = ();
+            dependencies = (A0000000000000000000000B);
+            name = MediaKitUITests;
+            productName = MediaKitUITests;
+            productReference = A00000000000000000000003;
+            productType = "com.apple.product-type.bundle.ui-testing";
+        };
+        A00000000000000000000008 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000009, A0000000000000000000000C); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+        A00000000000000000000009 = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                GENERATE_INFOPLIST_FILE = YES;
+                IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+                PRODUCT_BUNDLE_IDENTIFIER = local.mediakit.ios.uitests;
+                PRODUCT_NAME = "$(TARGET_NAME)";
+                SDKROOT = iphoneos;
+                SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+                SWIFT_VERSION = 5.0;
+                TARGETED_DEVICE_FAMILY = "1,2";
+                TEST_TARGET_NAME = MediaKit;
+            };
+            name = Debug;
+        };
+        A0000000000000000000000C = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                GENERATE_INFOPLIST_FILE = YES;
+                IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+                PRODUCT_BUNDLE_IDENTIFIER = local.mediakit.ios.uitests;
+                PRODUCT_NAME = "$(TARGET_NAME)";
+                SDKROOT = iphoneos;
+                SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+                SWIFT_VERSION = 5.0;
+                TARGETED_DEVICE_FAMILY = "1,2";
+                TEST_TARGET_NAME = MediaKit;
+            };
+            name = Release;
+        };
+        A0000000000000000000000A = {isa = PBXContainerItemProxy; containerPortal = 500000000000000000000002; proxyType = 1; remoteGlobalIDString = 500000000000000000000001; remoteInfo = MediaKit; };
+        A0000000000000000000000B = {isa = PBXTargetDependency; target = 500000000000000000000001; targetProxy = A0000000000000000000000A; };
         100000000000000000000020 = {isa = PBXBuildFile; fileRef = 200000000000000000000020; };
         200000000000000000000020 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BilibiliResolver.swift; sourceTree = "<group>"; };
         100000000000000000000021 = {isa = PBXBuildFile; fileRef = 200000000000000000000021; };
@@ -83,6 +135,7 @@
                 200000000000000000000009,
                 20000000000000000000000F,
                 300000000000000000000004,
+                A00000000000000000000002,
             );
             sourceTree = "<group>";
         };
@@ -121,6 +174,7 @@
                 200000000000000000000030,
                 200000000000000000000031,
                 200000000000000000000032,
+                200000000000000000000033,
             );
             path = HLSDownload;
             sourceTree = "<group>";
@@ -133,7 +187,7 @@
         };
         300000000000000000000004 = {
             isa = PBXGroup;
-            children = (20000000000000000000000D);
+            children = (20000000000000000000000D, A00000000000000000000003);
             name = Products;
             sourceTree = "<group>";
         };
@@ -167,6 +221,7 @@
                 10000000000000000000002D,
                 10000000000000000000002E,
                 10000000000000000000002F,
+                100000000000000000000033,
             );
             runOnlyForDeploymentPostprocessing = 0;
         };
@@ -205,7 +260,12 @@
         };
         500000000000000000000002 = {
             isa = PBXProject;
-            attributes = { LastUpgradeCheck = 1630; };
+            attributes = {
+                LastUpgradeCheck = 1630;
+                TargetAttributes = {
+                    A00000000000000000000007 = {TestTargetID = 500000000000000000000001; };
+                };
+            };
             buildConfigurationList = 600000000000000000000001;
             compatibilityVersion = "Xcode 14.0";
             developmentRegion = "zh-Hans";
@@ -215,7 +275,7 @@
             productRefGroup = 300000000000000000000004;
             projectDirPath = "";
             projectRoot = "";
-            targets = (500000000000000000000001);
+            targets = (500000000000000000000001, A00000000000000000000007);
         };
 
         600000000000000000000001 = {

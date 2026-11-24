@@ -89,11 +89,16 @@ jobs:
           xcrun --sdk macosx swiftc -O -parse-as-library HLSDownload/ModelCatalog.swift \
             HLSDownload/ImageFiles.swift HLSDownload/Upscaler.swift Scripts/ModelSmoke.swift -o Build/ModelSmoke
           Build/ModelSmoke "$PWD/HLSDownload/Models"
-      - name: Launch the combined app on iPhone and iPad simulators
-        timeout-minutes: 9
+      - uses: actions/cache@v4
+        with:
+          path: Build/FFmpeg-iphonesimulator
+          key: mediakit-ffmpeg-simulator-${{ inputs.runner }}-${{ hashFiles('Scripts/build-ffmpeg.sh') }}
+      - name: Test navigation and batch moves on iPhone and iPad
+        timeout-minutes: 17
         run: bash Tests/simulator.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
         with:
           name: MediaKit-simulator-previews
-          path: Build/Previews/*.png
-          if-no-files-found: error
+          path: Build/Previews/
+          if-no-files-found: warn

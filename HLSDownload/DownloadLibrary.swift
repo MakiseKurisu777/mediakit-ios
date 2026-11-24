@@ -126,39 +126,59 @@ final class DownloadLibrary: ObservableObject {
         }
     }
 
-    func createFolder(named value: String) -> Folder? {
+    func createFolder(named value: String) throws -> Folder {
         let name = value.trimmingCharacters(in: .whitespacesAndNewlines)
         let forbidden = CharacterSet(charactersIn: "/\\:*?\"<>|").union(.controlCharacters)
         guard !name.isEmpty, !name.hasPrefix("."), name.utf8.count <= 200,
               name.rangeOfCharacter(from: forbidden) == nil else {
-            error = "请输入有效的文件夹名称。"
-            return nil
+            throw FolderError.invalidName
         }
         let folder = Folder(name: name)
-        do {
-            let location = try moviesFolder().appendingPathComponent(name, isDirectory: true)
-            guard !FileManager.default.fileExists(atPath: location.path) else {
-                error = "已经有同名的文件或文件夹。"
-                return nil
-            }
-            try FileManager.default.createDirectory(at: location, withIntermediateDirectories: false)
-            refresh()
-            return folder
-        } catch {
-            self.error = "无法新建文件夹。\(error.localizedDescription)"
-            return nil
+        let location = try moviesFolder().appendingPathComponent(name, isDirectory: true)
+        guard !FileManager.default.fileExists(atPath: location.path) else {
+            throw FolderError.nameTaken
         }
+        try FileManager.default.createDirectory(at: location, withIntermediateDirectories: false)
+        refresh()
+        return folder
     }
 
-    func move(_ movie: Movie, to folder: Folder?) {
-        guard movies.contains(movie), movie.folder != folder else { return }
-        do {
-            // Keep both copies when the destination already contains a movie with this name.
-            let destination = try nextDestination(for: Self.cleanTitle(movie.title), in: folder)
-            try FileManager.default.moveItem(at: movie.url, to: destination)
-            refresh()
-        } catch {
-            self.error = "无法移动视频。\(error.localizedDescription)"
+    struct MoveResult {
+        let completed: Set<URL>
+        let error: String?
+    }
+
+    func move(_ batch: [Movie], to folder: Folder?) -> MoveResult {
+        let requested = Set(batch.map(\.id))
+        var completed = Set<URL>()
+        var firstFailure: String?
+        for movie in movies where requested.contains(movie.id) {
+            do {
+                if movie.folder != folder {
+                    let destination = try nextDestination(for: movie.url.lastPathComponent, in: folder)
+                    try FileManager.default.moveItem(at: movie.url, to: destination)
+                }
+                completed.insert(movie.id)
+            } catch {
+                if firstFailure == nil { firstFailure = error.localizedDescription }
+            }
+        }
+        refresh()
+        let omitted = requested.count - completed.count
+        let message = omitted > 0
+            ? "有 \(omitted) 项未能移动。\(firstFailure ?? "原文件已不在下载列表中。")"
+            : nil
+        return MoveResult(completed: completed, error: message)
+    }
+
+    private enum FolderError: LocalizedError {
+        case invalidName, nameTaken
+
+        var errorDescription: String? {
+            switch self {
+            case .invalidName: "请输入有效的文件夹名称。"
+            case .nameTaken: "已经有同名的文件或文件夹。"
+            }
         }
     }
 
@@ -221,7 +241,7 @@ final class DownloadLibrary: ObservableObject {
         }
         defer { sampler.cancel() }
         do {
-            let destination = try nextDestination(for: entry.title, in: entry.folder)
+            let destination = try nextDestination(for: entry.title + ".mp4", in: entry.folder)
             activeDestination = destination
             try await downloader.download(entry.choice, context: entry.context,
                                           destination: destination,
@@ -270,7 +290,7 @@ final class DownloadLibrary: ObservableObject {
         return folder
     }
 
-    private func nextDestination(for title: String, in selection: Folder?) throws -> URL {
+    private func nextDestination(for filename: String, in selection: Folder?) throws -> URL {
         let root = try moviesFolder()
         let folder: URL
         if let selection {
@@ -283,11 +303,16 @@ final class DownloadLibrary: ObservableObject {
         } else {
             folder = root
         }
-        var result = folder.appendingPathComponent(title + ".mp4")
+        let title = (filename as NSString).deletingPathExtension
+        let ext = (filename as NSString).pathExtension
+        var result = folder.appendingPathComponent(filename)
         var suffix = 2
         while FileManager.default.fileExists(atPath: result.path) ||
                 activeDestination?.path.caseInsensitiveCompare(result.path) == .orderedSame {
-            result = folder.appendingPathComponent("\(title) (\(suffix)).mp4")
+            let ending = " (\(suffix)).\(ext)"
+            var stem = title
+            while stem.utf8.count + ending.utf8.count > 255, !stem.isEmpty { stem.removeLast() }
+            result = folder.appendingPathComponent(stem + ending)
             suffix += 1
         }
         return result

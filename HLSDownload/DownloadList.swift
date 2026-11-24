@@ -1,0 +1,444 @@
+import SwiftUI
+
+struct DownloadHome: View {
+    @ObservedObject var library: DownloadLibrary
+    @StateObject private var tabs = BrowserTabs()
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var path: [DownloadLibrary.Folder] = []
+    @State private var browser: BrowserPresentation?
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            page(in: nil)
+                .navigationDestination(for: DownloadLibrary.Folder.self) { folder in
+                    page(in: folder)
+                }
+        }
+        .fullScreenCover(item: $browser) { presentation in
+            BrowserScreen(tabs: tabs, library: library, folder: presentation.folder)
+        }
+        .alert("下载", isPresented: Binding(get: { library.error != nil }, set: { if !$0 { library.error = nil } })) {
+            Button("好", role: .cancel) { library.error = nil }
+        } message: { Text(library.error ?? "") }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { library.refresh() }
+        }
+        .onChange(of: library.folders) { _, current in
+            if let folder = path.last, !current.contains(folder) { path.removeAll() }
+        }
+    }
+
+    private func page(in folder: DownloadLibrary.Folder?) -> some View {
+        DownloadList(library: library, folder: folder) {
+            browser = BrowserPresentation(folder: folder)
+        }
+    }
+
+    private struct BrowserPresentation: Identifiable {
+        let id = UUID()
+        let folder: DownloadLibrary.Folder?
+    }
+}
+
+private struct DownloadList: View {
+    @ObservedObject var library: DownloadLibrary
+    let folder: DownloadLibrary.Folder?
+    let openBrowser: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var filter = ""
+    @State private var editing = EditMode.inactive
+    @State private var selection: Set<URL> = []
+    @State private var showPaste = false
+    @State private var pasteText = ""
+    @State private var showCreateFolder = false
+    @State private var folderName = ""
+    @State private var request: StreamRequest?
+    @State private var preview: DownloadLibrary.Movie?
+    @State private var details: DownloadLibrary.Movie?
+    @State private var deleteTarget: DownloadLibrary.Movie?
+    @State private var moveRequest: MoveRequest?
+
+    private var isEditing: Bool { editing.isEditing }
+    private var query: String { filter.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var downloads: [DownloadLibrary.Entry] {
+        library.entries.filter { (folder == nil || $0.folder == folder) && matches($0.title) }
+    }
+
+    private var completed: [DownloadLibrary.Movie] {
+        library.movies.filter {
+            ($0.folder == folder || (folder == nil && !query.isEmpty)) && matches($0.title)
+        }
+    }
+
+    private var folders: [DownloadLibrary.Folder] {
+        folder == nil ? library.folders.filter { matches($0.name) } : []
+    }
+
+    private var empty: Bool { downloads.isEmpty && completed.isEmpty && folders.isEmpty }
+
+    var body: some View {
+        List(selection: isEditing ? $selection : nil) {
+            if !downloads.isEmpty {
+                Section("下载任务") {
+                    ForEach(downloads) { entry in
+                        taskRow(entry).selectionDisabled()
+                    }
+                }
+            }
+            if !folders.isEmpty {
+                Section("文件夹") {
+                    ForEach(folders) { destination in
+                        NavigationLink(value: destination) { folderRow(destination) }
+                            .disabled(isEditing)
+                            .selectionDisabled()
+                            .accessibilityIdentifier("folder.\(destination.name)")
+                    }
+                }
+            }
+            if !completed.isEmpty {
+                Section(folder == nil ? "已完成" : "视频") {
+                    ForEach(completed) { movie in
+                        movieRow(movie)
+                            .tag(movie.id)
+                            .accessibilityIdentifier("movie.\(movie.title)")
+                            .task(id: movie) { await library.loadMetadata(for: movie) }
+                    }
+                }
+            }
+        }
+        .listStyle(.plain)
+        .listSectionSpacing(.compact)
+        .scrollContentBackground(.hidden)
+        .scrollDismissesKeyboard(.interactively)
+        .background(Color.white)
+        .overlay {
+            if empty { emptyState }
+        }
+        .navigationTitle(folder?.name ?? "下载")
+        .navigationBarTitleDisplayMode(folder == nil ? .large : .inline)
+        .searchable(text: $filter, placement: .navigationBarDrawer(displayMode: .automatic),
+                    prompt: folder == nil ? "搜索下载" : "搜索文件夹")
+        .toolbar { toolbar }
+        .environment(\.editMode, $editing)
+        .sheet(item: $request) { StreamPicker(request: $0, library: library, queued: {}) }
+        .sheet(item: $moveRequest) { request in
+            MoveMoviesSheet(library: library, movies: request.movies) { moved in
+                selection.subtract(moved)
+                if selection.isEmpty, isEditing { setEditing(false) }
+            }
+        }
+        .fullScreenCover(item: $preview) { MoviePlayerScreen(movie: $0) }
+        .sheet(item: $details) { MovieDetails(movie: $0, library: library) }
+        .alert("添加 M3U8 链接", isPresented: $showPaste) {
+            TextField("https://…", text: $pasteText).keyboardType(.URL).textInputAutocapitalization(.never)
+            Button("解析") { openPastedURL() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("粘贴视频的 HLS 播放列表地址。")
+        }
+        .alert("新建文件夹", isPresented: $showCreateFolder) {
+            TextField("文件夹名称", text: $folderName).accessibilityIdentifier("folder.name")
+            Button("新建") {
+                do { _ = try library.createFolder(named: folderName) }
+                catch { library.error = error.localizedDescription }
+            }
+            .disabled(folderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button("取消", role: .cancel) {}
+        }
+        .confirmationDialog("删除视频？", isPresented: Binding(get: { deleteTarget != nil },
+                                                               set: { if !$0 { deleteTarget = nil } })) {
+            if let movie = deleteTarget {
+                Button("删除视频", role: .destructive) { library.delete(movie); deleteTarget = nil }
+            }
+        }
+        .onChange(of: completed.map(\.id)) { _, visible in
+            selection.formIntersection(visible)
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+        if isEditing {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(selection.isEmpty ? "移动" : "移动 \(selection.count) 项") {
+                    moveRequest = MoveRequest(movies: completed.filter { selection.contains($0.id) })
+                }
+                .disabled(selection.isEmpty)
+                .accessibilityIdentifier("downloads.move")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("完成") { setEditing(false) }
+                    .accessibilityIdentifier("downloads.done")
+            }
+        } else {
+            if !completed.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("选择") { setEditing(true) }
+                        .accessibilityIdentifier("downloads.select")
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                if folder == nil {
+                    Menu("添加", systemImage: "plus") {
+                        Button("新建文件夹", systemImage: "folder.badge.plus") {
+                            folderName = ""
+                            showCreateFolder = true
+                        }
+                        Button("添加 M3U8 链接", systemImage: "link") { showPaste = true }
+                    }
+                    .accessibilityIdentifier("downloads.add")
+                } else {
+                    Button("添加 M3U8 链接", systemImage: "link.badge.plus") { showPaste = true }
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("打开内置浏览器", systemImage: "safari", action: openBrowser)
+                    .accessibilityIdentifier("downloads.browser")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var emptyState: some View {
+        if !query.isEmpty {
+            ContentUnavailableView.search(text: query)
+        } else {
+            ContentUnavailableView {
+                Label(folder == nil ? "还没有下载" : "文件夹是空的",
+                      systemImage: folder == nil ? "arrow.down.to.line" : "folder")
+            } actions: {
+                Button("打开浏览器", systemImage: "safari", action: openBrowser)
+                    .buttonStyle(.bordered)
+            }
+        }
+    }
+
+    private func folderRow(_ destination: DownloadLibrary.Folder) -> some View {
+        let count = library.movies.count { $0.folder == destination }
+        return HStack(spacing: 12) {
+            rowIcon("folder.fill", isFolder: true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(destination.name).font(.body.weight(.medium)).foregroundStyle(Color.primary).lineLimit(1)
+                Text("\(count) 个视频").font(.footnote).foregroundStyle(Color.secondary)
+            }
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 3)
+        .frame(minHeight: 48)
+    }
+
+    private func movieRow(_ movie: DownloadLibrary.Movie) -> some View {
+        HStack(spacing: 4) {
+            if isEditing {
+                movieLabel(movie)
+            } else {
+                Button { preview = movie } label: { movieLabel(movie) }
+                    .buttonStyle(.plain)
+                    .contextMenu { movieActions(movie) }
+                Menu {
+                    movieActions(movie)
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Color.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("视频选项")
+            }
+        }
+        .padding(.vertical, 3)
+        .frame(minHeight: 48)
+        .contentShape(Rectangle())
+    }
+
+    private func movieLabel(_ movie: DownloadLibrary.Movie) -> some View {
+        let size = ByteCountFormatter.string(fromByteCount: Int64(movie.size), countStyle: .file)
+        let duration = library.metadata[movie]?.duration.map(mediaTime)
+        let detail = [size, duration, folder == nil ? movie.folder?.name : nil]
+            .compactMap { $0 }.joined(separator: " · ")
+        return HStack(spacing: 12) {
+            rowIcon("play.fill")
+            VStack(alignment: .leading, spacing: 3) {
+                Text(movie.title).font(.body.weight(.medium)).foregroundStyle(Color.primary).lineLimit(2)
+                Text(detail).font(.footnote).foregroundStyle(Color.secondary).lineLimit(1)
+            }
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .contentShape(Rectangle())
+    }
+
+    private func rowIcon(_ symbol: String, isFolder: Bool = false) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: isFolder ? 18 : 13, weight: .semibold))
+            .foregroundStyle(isFolder ? appTint : Color.secondary)
+            .frame(width: 36, height: 36)
+            .background(isFolder ? appTint.opacity(0.08) : fieldFill, in: RoundedRectangle(cornerRadius: 9))
+            .accessibilityHidden(true)
+    }
+
+    private func taskRow(_ entry: DownloadLibrary.Entry) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            rowIcon("arrow.down")
+            VStack(alignment: .leading, spacing: 5) {
+                Text(entry.title).font(.body.weight(.medium)).lineLimit(2)
+                if folder == nil, let destination = entry.folder {
+                    Label(destination.name, systemImage: "folder")
+                        .font(.caption)
+                        .foregroundStyle(Color.secondary)
+                }
+                taskStatus(entry)
+                if entry.canRetry {
+                    HStack {
+                        Button("重试") { library.retry(entry.id) }
+                        Button("移除") { library.dismiss(entry.id) }.foregroundStyle(Color.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.subheadline)
+                }
+            }
+            Spacer(minLength: 0)
+            if case .cancelling = entry.state {
+                ProgressView()
+            } else if !entry.canRetry {
+                Button { library.cancel(entry.id) } label: {
+                    Image(systemName: "xmark.circle")
+                        .foregroundStyle(Color.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("取消下载")
+            }
+        }
+        .padding(.vertical, 4)
+        .disabled(isEditing)
+    }
+
+    @ViewBuilder
+    private func movieActions(_ movie: DownloadLibrary.Movie) -> some View {
+        Button { details = movie } label: { Label("视频详情", systemImage: "info.circle") }
+        Button { moveRequest = MoveRequest(movies: [movie]) } label: { Label("移到文件夹", systemImage: "folder") }
+        ShareLink(item: movie.url) { Label("分享或存到文件", systemImage: "square.and.arrow.up") }
+        Button(role: .destructive) { deleteTarget = movie } label: { Label("删除", systemImage: "trash") }
+    }
+
+    private func matches(_ value: String) -> Bool {
+        query.isEmpty || value.localizedStandardContains(query)
+    }
+
+    private func setEditing(_ enabled: Bool) {
+        withAnimation(reduceMotion ? nil : .default) {
+            editing = enabled ? .active : .inactive
+            if !enabled { selection.removeAll() }
+        }
+    }
+
+    private func openPastedURL() {
+        guard let url = webURL(pasteText) else { library.error = HLSError.address.localizedDescription; return }
+        let filename = url.deletingPathExtension().lastPathComponent
+        let title = filename.isEmpty ? (url.host ?? "HLS 视频") : filename
+        request = StreamRequest(url: url, title: title, context: RequestContext(), folder: folder)
+        pasteText = ""
+    }
+
+    private struct MoveRequest: Identifiable {
+        let id = UUID()
+        let movies: [DownloadLibrary.Movie]
+    }
+
+    @ViewBuilder
+    private func taskStatus(_ entry: DownloadLibrary.Entry) -> some View {
+        Group {
+            switch entry.state {
+            case .queued: Text("等待下载")
+            case .preparing: Text("读取播放列表…")
+            case .downloading(let complete, let total):
+                ProgressView(value: Double(complete), total: Double(max(total, 1)))
+                HStack {
+                    Text("\(complete) / \(total) 个分片")
+                    Spacer(minLength: 5)
+                    Text(entry.bytesPerSecond > 0
+                         ? ByteCountFormatter.string(fromByteCount: entry.bytesPerSecond, countStyle: .decimal) + "/s"
+                         : "0 KB/s")
+                }.monospacedDigit()
+            case .reconnecting(let complete, let total):
+                ProgressView(value: Double(complete), total: Double(max(total, 1)))
+                Text("正在重新连接 · 已保留 \(complete) / \(total) 个分片").monospacedDigit()
+            case .merging: Text("正在合并 MP4…")
+            case .cancelling: Text("正在取消…")
+            case .cancelled: Text("已取消")
+            case .failed(let message): Text(message).foregroundStyle(.red)
+            }
+        }.font(.subheadline).foregroundStyle(.secondary)
+    }
+
+}
+
+private struct MoveMoviesSheet: View {
+    @ObservedObject var library: DownloadLibrary
+    let onMove: (Set<URL>) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var pending: [DownloadLibrary.Movie]
+    @State private var showCreate = false
+    @State private var folderName = ""
+    @State private var error: String?
+
+    init(library: DownloadLibrary, movies: [DownloadLibrary.Movie], onMove: @escaping (Set<URL>) -> Void) {
+        self.library = library
+        self.onMove = onMove
+        _pending = State(initialValue: movies)
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("选择位置") {
+                    if pending.contains(where: { $0.folder != nil }) {
+                        Button { move(to: nil) } label: { Label("下载", systemImage: "tray") }
+                            .accessibilityIdentifier("move.root")
+                    }
+                    ForEach(library.folders.filter { folder in pending.contains { $0.folder != folder } }) { destination in
+                        Button { move(to: destination) } label: { Label(destination.name, systemImage: "folder") }
+                            .accessibilityIdentifier("move.folder.\(destination.name)")
+                    }
+                    Button("新建文件夹", systemImage: "folder.badge.plus") {
+                        folderName = ""
+                        showCreate = true
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("移动 \(pending.count) 项")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+            }
+            .alert("新建文件夹", isPresented: $showCreate) {
+                TextField("文件夹名称", text: $folderName)
+                Button("新建并移动") {
+                    do { move(to: try library.createFolder(named: folderName)) }
+                    catch { self.error = error.localizedDescription }
+                }
+                .disabled(folderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("取消", role: .cancel) {}
+            }
+            .alert("移动视频", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+                Button("好", role: .cancel) { error = nil }
+            } message: { Text(error ?? "") }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func move(to folder: DownloadLibrary.Folder?) {
+        let result = library.move(pending, to: folder)
+        onMove(result.completed)
+        pending.removeAll { result.completed.contains($0.id) }
+        if let failure = result.error { error = failure }
+        else { dismiss() }
+    }
+}

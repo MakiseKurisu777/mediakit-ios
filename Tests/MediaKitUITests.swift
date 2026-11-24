@@ -1,0 +1,115 @@
+import XCTest
+
+@MainActor
+final class MediaKitUITests: XCTestCase {
+    func testNavigationAndBatchMove() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+
+        let downloads = app.buttons["tool.downloads"]
+        let extract = app.buttons["tool.extract"]
+        let upscale = app.buttons["tool.upscale"]
+        XCTAssertTrue(downloads.waitForExistence(timeout: 12))
+        XCTAssertLessThan(upscale.frame.maxX - downloads.frame.minX, 290)
+        XCTAssertTrue(downloads.isSelected)
+        capture("Downloads", app)
+
+        extract.tap()
+        XCTAssertTrue(extract.isSelected)
+        XCTAssertTrue(app.navigationBars["提取"].exists)
+        upscale.tap()
+        XCTAssertTrue(upscale.isSelected)
+        XCTAssertTrue(app.navigationBars["超分"].exists)
+        downloads.tap()
+        XCTAssertTrue(downloads.isSelected)
+
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.exists && search.isHittable)
+        let expandedHeight = app.navigationBars["下载"].frame.height
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.76))
+            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.28)))
+        let wasCollapsed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            app.navigationBars["下载"].frame.height < expandedHeight - 16 && !search.isHittable
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [wasCollapsed], timeout: 5), .completed)
+        capture("Scrolled", app)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.22))
+            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.82)))
+        app.swipeDown()
+
+        app.buttons["downloads.add"].tap()
+        app.buttons["新建文件夹"].tap()
+        let alert = app.alerts["新建文件夹"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 4))
+        alert.textFields.firstMatch.tap()
+        alert.textFields.firstMatch.typeText("Clips")
+        alert.buttons["新建"].tap()
+        let clips = item("folder.Clips", in: app)
+        XCTAssertTrue(clips.waitForExistence(timeout: 4))
+        clips.tap()
+        XCTAssertTrue(app.navigationBars["Clips"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["文件夹是空的"].exists)
+
+        let browser = app.buttons["downloads.browser"]
+        browser.tap()
+        let close = app.buttons["browser.close"]
+        let address = app.buttons["browser.address"]
+        XCTAssertTrue(close.waitForExistence(timeout: 6) && close.isHittable)
+        XCTAssertFalse(downloads.isHittable)
+        XCTAssertTrue(address.isHittable)
+        XCTAssertFalse(close.frame.intersects(address.frame))
+        capture("Browser", app)
+        address.tap()
+        XCTAssertTrue(app.navigationBars["网页地址"].waitForExistence(timeout: 4))
+        app.buttons["取消"].tap()
+        close.tap()
+        XCTAssertTrue(app.navigationBars["Clips"].waitForExistence(timeout: 4))
+        app.navigationBars["Clips"].buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["下载"].waitForExistence(timeout: 4))
+
+        app.buttons["downloads.select"].tap()
+        let move = app.buttons["downloads.move"]
+        XCTAssertTrue(move.exists && !move.isEnabled)
+        findMovie("Interview A", in: app).tap()
+        XCTAssertTrue(move.isEnabled)
+        findMovie("Interview B", in: app).tap()
+        XCTAssertTrue(move.label.contains("2"))
+        capture("Selection", app)
+        move.tap()
+        app.buttons["move.folder.Archive"].tap()
+        XCTAssertTrue(app.buttons["downloads.select"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Interview A"].exists)
+        XCTAssertFalse(app.staticTexts["Interview B"].exists)
+
+        item("folder.Archive", in: app).tap()
+        XCTAssertTrue(app.navigationBars["Archive"].waitForExistence(timeout: 4))
+        for title in ["Interview A", "Interview A (2)", "Interview B"] {
+            XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 4))
+        }
+        capture("Folder", app)
+        extract.tap()
+        downloads.tap()
+        XCTAssertTrue(app.navigationBars["Archive"].exists)
+        app.navigationBars["Archive"].buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["下载"].waitForExistence(timeout: 4))
+    }
+
+    private func item(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    }
+
+    private func findMovie(_ title: String, in app: XCUIApplication) -> XCUIElement {
+        let label = app.staticTexts[title]
+        XCTAssertTrue(label.waitForExistence(timeout: 4))
+        return label
+    }
+
+    private func capture(_ name: String, _ app: XCUIApplication) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}
