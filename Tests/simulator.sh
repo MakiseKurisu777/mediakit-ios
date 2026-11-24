@@ -38,9 +38,14 @@ verify_movies() {
 failures=0
 for family in iPhone iPad; do
     runtime="$(xcrun simctl list -j runtimes available | python3 -c '
-import json, sys
+import json, re, sys
 family = sys.argv[1]
-runtimes = [item for item in json.load(sys.stdin)["runtimes"] if item["isAvailable"] and item["name"].startswith("iOS ")]
+runtimes = [
+    item for item in json.load(sys.stdin)["runtimes"]
+    if item["isAvailable"] and re.fullmatch(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-\d+(?:-\d+)*", item["identifier"])
+]
+if not runtimes:
+    raise SystemExit("No general-purpose iOS simulator runtime is installed.")
 older = [item for item in runtimes if item["version"].startswith("18.")] if family == "iPad" else []
 print(max(older or runtimes, key=lambda item: tuple(map(int, item["version"].split("."))))["identifier"])
 ' "$family")"
