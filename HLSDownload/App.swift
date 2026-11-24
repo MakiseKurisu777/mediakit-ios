@@ -114,8 +114,9 @@ private struct ToolBoxView: View {
     }
 
     private func selectionBackground<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        GeometryReader { geometry in
-            content()
+        let background = content()
+        return GeometryReader { geometry in
+            background
                 .frame(width: itemWidth, height: max(0, geometry.size.height - 8))
                 .offset(x: 4 + CGFloat(selected.rawValue) * (itemWidth + 2), y: 4)
         }
