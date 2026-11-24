@@ -55,7 +55,8 @@ print(next((item for item in types if item["name"] == preferred), types[-1])["id
     for index in $(seq 1 30); do
         cp "$sample" "$movies/Sample $index.mp4"
     done
-    cp "$sample" "$movies/Archive/Interview A.mp4"
+    original=Demo/range/segments.mp4
+    cp "$original" "$movies/Archive/Interview A.mp4"
     cp "$sample" "$movies/Interview B.mp4"
     cp "$sample" "$movies/Interview A.mp4"
 
@@ -64,7 +65,7 @@ print(next((item for item in types if item["name"] == preferred), types[-1])["id
         -resultBundlePath "$result" test-without-building; then
         test ! -e "$movies/Interview A.mp4"
         test ! -e "$movies/Interview B.mp4"
-        cmp "$sample" "$movies/Archive/Interview A.mp4"
+        cmp "$original" "$movies/Archive/Interview A.mp4"
         cmp "$sample" "$movies/Archive/Interview A (2).mp4"
         cmp "$sample" "$movies/Archive/Interview B.mp4"
         printf 'Verified both moved files and the original same-name file on %s.\n' "$family"

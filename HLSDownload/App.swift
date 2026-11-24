@@ -19,7 +19,7 @@ let fieldFill = Color(red: 0.949, green: 0.954, blue: 0.967)
 private struct ToolBoxView: View {
     let library: DownloadLibrary
 
-    private enum Tool: CaseIterable, Hashable {
+    private enum Tool: Int, CaseIterable {
         case downloads, extract, upscale
 
         var title: LocalizedStringKey {
@@ -42,7 +42,7 @@ private struct ToolBoxView: View {
     @State private var selected = Tool.downloads
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .caption2) private var tabWidth = 72.0
-    @Namespace private var selection
+    private var itemWidth: CGFloat { min(tabWidth, 92) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -59,18 +59,9 @@ private struct ToolBoxView: View {
         .background(Color.white)
     }
 
-    @ViewBuilder
     private var tabBar: some View {
-        if #available(iOS 26.0, *) {
-            GlassEffectContainer(spacing: 100) {
-                tabButtons
-            }
-            .glassEffect(.regular, in: .capsule)
-        } else {
-            tabButtons
-                .background(.regularMaterial, in: Capsule())
-                .overlay { Capsule().strokeBorder(.quaternary, lineWidth: 1).allowsHitTesting(false) }
-        }
+        tabButtons
+            .background { tabBackground.allowsHitTesting(false).accessibilityHidden(true) }
     }
 
     private var tabButtons: some View {
@@ -92,11 +83,8 @@ private struct ToolBoxView: View {
                     }
                     .labelStyle(ToolLabelStyle())
                     .foregroundStyle(isSelected ? appTint : Color.primary)
-                    .frame(width: min(tabWidth, 92))
+                    .frame(width: itemWidth)
                     .frame(minHeight: 44)
-                    .background {
-                        if isSelected { tabSelection }
-                    }
                     .contentShape(Capsule())
                 }
                 .buttonStyle(PressFeedback())
@@ -108,18 +96,28 @@ private struct ToolBoxView: View {
     }
 
     @ViewBuilder
-    private var tabSelection: some View {
+    private var tabBackground: some View {
         if #available(iOS 26.0, *) {
-            Color.clear
-                .glassEffect(.regular.tint(appTint.opacity(0.16)).interactive(), in: .capsule)
-                .glassEffectID("selected-tool", in: selection)
-                .glassEffectTransition(.matchedGeometry)
-                .allowsHitTesting(false)
+            ZStack {
+                Color.clear.glassEffect(.regular, in: .capsule)
+                selectionBackground {
+                    Color.clear.glassEffect(.regular.tint(appTint.opacity(0.13)), in: .capsule)
+                }
+            }
         } else {
-            Capsule()
-                .fill(appTint.opacity(0.10))
-                .matchedGeometryEffect(id: "selected-tool", in: selection)
-                .allowsHitTesting(false)
+            ZStack {
+                Capsule().fill(.regularMaterial)
+                Capsule().strokeBorder(.quaternary, lineWidth: 1)
+                selectionBackground { Capsule().fill(appTint.opacity(0.10)) }
+            }
+        }
+    }
+
+    private func selectionBackground<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        GeometryReader { geometry in
+            content()
+                .frame(width: itemWidth, height: max(0, geometry.size.height - 8))
+                .offset(x: 4 + CGFloat(selected.rawValue) * (itemWidth + 2), y: 4)
         }
     }
 

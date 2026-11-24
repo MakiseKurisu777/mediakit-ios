@@ -2,7 +2,7 @@ import XCTest
 
 @MainActor
 final class MediaKitUITests: XCTestCase {
-    func testNavigationAndBatchMove() {
+    func testToolSwitchingAndScrolling() {
         continueAfterFailure = false
         let app = XCUIApplication()
         XCUIDevice.shared.orientation = .portrait
@@ -25,19 +25,23 @@ final class MediaKitUITests: XCTestCase {
         downloads.tap()
         XCTAssertTrue(downloads.isSelected)
 
-        let search = app.searchFields.firstMatch
-        XCTAssertTrue(search.exists && search.isHittable)
+        let search = app.textFields["downloads.search"]
+        XCTAssertTrue(search.exists && search.isHittable, "Search must be visible at the top of Downloads")
         let expandedHeight = app.navigationBars["下载"].frame.height
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.76))
             .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.28)))
         let wasCollapsed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            app.navigationBars["下载"].frame.height < expandedHeight - 16 && !search.isHittable
+            app.navigationBars["下载"].frame.height < expandedHeight - 16 && !(search.exists && search.isHittable)
         }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [wasCollapsed], timeout: 5), .completed)
         capture("Scrolled", app)
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.22))
-            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.82)))
-        app.swipeDown()
+        XCTAssertEqual(XCTWaiter.wait(for: [wasCollapsed], timeout: 5), .completed)
+    }
+
+    func testBrowserAndBatchMove() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
 
         app.buttons["downloads.add"].tap()
         app.buttons["新建文件夹"].tap()
@@ -57,7 +61,8 @@ final class MediaKitUITests: XCTestCase {
         let close = app.buttons["browser.close"]
         let address = app.buttons["browser.address"]
         XCTAssertTrue(close.waitForExistence(timeout: 6) && close.isHittable)
-        XCTAssertFalse(downloads.isHittable)
+        let downloads = app.buttons["tool.downloads"]
+        XCTAssertFalse(downloads.exists && downloads.isHittable)
         XCTAssertTrue(address.isHittable)
         XCTAssertFalse(close.frame.intersects(address.frame))
         capture("Browser", app)
@@ -89,7 +94,7 @@ final class MediaKitUITests: XCTestCase {
             XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 4))
         }
         capture("Folder", app)
-        extract.tap()
+        app.buttons["tool.extract"].tap()
         downloads.tap()
         XCTAssertTrue(app.navigationBars["Archive"].exists)
         app.navigationBars["Archive"].buttons.firstMatch.tap()

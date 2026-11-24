@@ -46,6 +46,7 @@ private struct DownloadList: View {
     let openBrowser: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FocusState private var searchFocused: Bool
     @State private var filter = ""
     @State private var editing = EditMode.inactive
     @State private var selection: Set<URL> = []
@@ -80,6 +81,11 @@ private struct DownloadList: View {
 
     var body: some View {
         List(selection: isEditing ? $selection : nil) {
+            if !empty || !query.isEmpty {
+                searchField
+                    .listRowSeparator(.hidden)
+                    .selectionDisabled()
+            }
             if !downloads.isEmpty {
                 Section("下载任务") {
                     ForEach(downloads) { entry in
@@ -118,8 +124,6 @@ private struct DownloadList: View {
         }
         .navigationTitle(folder?.name ?? "下载")
         .navigationBarTitleDisplayMode(folder == nil ? .large : .inline)
-        .searchable(text: $filter, placement: .navigationBarDrawer(displayMode: .automatic),
-                    prompt: folder == nil ? "搜索下载" : "搜索文件夹")
         .toolbar { toolbar }
         .environment(\.editMode, $editing)
         .sheet(item: $request) { StreamPicker(request: $0, library: library, queued: {}) }
@@ -203,7 +207,7 @@ private struct DownloadList: View {
     @ViewBuilder
     private var emptyState: some View {
         if !query.isEmpty {
-            ContentUnavailableView.search(text: query)
+            ContentUnavailableView.search(text: query).allowsHitTesting(false)
         } else {
             ContentUnavailableView {
                 Label(folder == nil ? "还没有下载" : "文件夹是空的",
@@ -213,6 +217,36 @@ private struct DownloadList: View {
                     .buttonStyle(.bordered)
             }
         }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(Color.secondary)
+                .accessibilityHidden(true)
+            TextField(folder == nil ? "搜索下载" : "搜索文件夹", text: $filter)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .focused($searchFocused)
+                .onSubmit { searchFocused = false }
+                .accessibilityIdentifier("downloads.search")
+            if !filter.isEmpty {
+                Button {
+                    filter = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(Color.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清除搜索")
+            }
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, filter.isEmpty ? 12 : 0)
+        .frame(minHeight: 44)
+        .background(fieldFill, in: RoundedRectangle(cornerRadius: 15))
     }
 
     private func folderRow(_ destination: DownloadLibrary.Folder) -> some View {
