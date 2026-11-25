@@ -52,6 +52,18 @@ final class MediaKitUITests: XCTestCase {
         XCTAssertTrue(position.exists)
         print("Native playback position after a single drag: \(before) → \(String(describing: position.value ?? ""))")
         capture("ScrubbedPlayer", app)
+        let screen = app.frame
+        let topLeadingButtons = app.buttons.allElementsBoundByIndex.filter {
+            $0.isHittable && $0.frame.midX < screen.minX + screen.width * 0.25 &&
+            $0.frame.midY < screen.minY + screen.height * 0.15
+        }
+        guard let close = topLeadingButtons.min(by: { $0.frame.midX < $1.frame.midX }) else {
+            XCTFail("The native player close button was unavailable")
+            return
+        }
+        close.tap()
+        XCTAssertTrue(app.navigationBars["Archive"].waitForExistence(timeout: 5))
+        XCTAssertTrue(findMovie("Interview A", in: app).isHittable)
     }
 
     func testBarSwitchingAndScrolling() {

@@ -25,17 +25,20 @@ final class PlayerOrientationDelegate: NSObject, UIApplicationDelegate {
         requestID = generation
         let previous = requested
         if scene.traitCollection.userInterfaceIdiom == .phone { requested = target }
+        watchDeviceRotation()
         refreshControllers(in: scene)
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: target)) { _ in
             Task { @MainActor in
                 guard requestID == generation else { return }
+                stopMotionObservation()
                 requested = previous
+                watchDeviceRotation()
                 refreshControllers(in: scene)
             }
         }
     }
 
-    static func keepOrientationOnDismiss() {
+    private static func watchDeviceRotation() {
         guard requested != nil, motionObserver == nil else { return }
         UIDevice.current.beginGeneratingDeviceOrientationNotifications()
         let physical = UIDevice.current.orientation
@@ -101,7 +104,6 @@ struct MoviePlayerPresenter: UIViewControllerRepresentable {
             let controller = AVPlayerViewController()
             let player = AVPlayer(url: request.url)
             controller.player = player
-            controller.delegate = coordinator
             controller.modalPresentationStyle = .fullScreen
             presenter.present(controller, animated: true) {
                 if request.landscape {
@@ -112,18 +114,8 @@ struct MoviePlayerPresenter: UIViewControllerRepresentable {
         }
     }
 
-    final class Coordinator: NSObject, AVPlayerViewControllerDelegate {
+    final class Coordinator {
         var pending: UUID?
-
-        func playerViewController(
-            _ playerViewController: AVPlayerViewController,
-            willEndFullScreenPresentationWithAnimationCoordinator coordinator: UIViewControllerTransitionCoordinator
-        ) {
-            coordinator.animate(alongsideTransition: nil) { context in
-                guard !context.isCancelled else { return }
-                Task { @MainActor in PlayerOrientationDelegate.keepOrientationOnDismiss() }
-            }
-        }
     }
 }
 

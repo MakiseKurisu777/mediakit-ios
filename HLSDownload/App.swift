@@ -72,9 +72,17 @@ private struct ToolBoxView: View {
 
     private func openSettings() { settingsShown = true }
 
-    private var downloads: some View { DownloadHome(library: library, openSettings: openSettings) }
-    private var extractor: some View { NavigationStack { ExtractHome(openSettings: openSettings) } }
-    private var upscaler: some View { NavigationStack { WorkspaceView(openSettings: openSettings) } }
+    private var downloads: some View {
+        DownloadHome(library: library, openSettings: selected == .downloads ? openSettings : nil)
+    }
+
+    private var extractor: some View {
+        NavigationStack { ExtractHome(openSettings: selected == .extract ? openSettings : nil) }
+    }
+
+    private var upscaler: some View {
+        NavigationStack { WorkspaceView(openSettings: selected == .upscale ? openSettings : nil) }
+    }
 
     // Regular-width native iPad tabs are top-aligned. Keep the bottom placement for tablets.
     private var tabletTabs: some View {

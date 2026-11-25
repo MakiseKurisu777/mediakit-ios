@@ -2,7 +2,7 @@ import PhotosUI
 import SwiftUI
 
 struct WorkspaceView: View {
-    let openSettings: () -> Void
+    let openSettings: (() -> Void)?
     @State private var workspace = Workspace()
     @State private var pickerItem: PhotosPickerItem?
     @State private var split: CGFloat = 0.5
@@ -38,7 +38,9 @@ struct WorkspaceView: View {
         .background(StillupStyle.background.ignoresSafeArea())
         .navigationTitle("超分")
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) { AppSettingsButton(action: openSettings) }
+            if let openSettings {
+                ToolbarItem(placement: .topBarLeading) { AppSettingsButton(action: openSettings) }
+            }
             if workspace.photo != nil {
                 ToolbarItem(placement: .topBarTrailing) {
                     photoPicker("换一张", systemImage: "photo.on.rectangle", prominent: false)

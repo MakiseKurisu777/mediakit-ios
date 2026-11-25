@@ -275,7 +275,7 @@ struct Card: ViewModifier {
 }
 
 struct ExtractHome: View {
-    let openSettings: () -> Void
+    let openSettings: (() -> Void)?
     @State private var model = ClipnestModel()
     @FocusState private var linkFocused: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -321,7 +321,9 @@ struct ExtractHome: View {
         .tint(Palette.accent)
         .navigationTitle("提取")
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) { AppSettingsButton(action: openSettings) }
+            if let openSettings {
+                ToolbarItem(placement: .topBarLeading) { AppSettingsButton(action: openSettings) }
+            }
         }
         .sheet(item: $model.sheet) { preview in
             switch preview {

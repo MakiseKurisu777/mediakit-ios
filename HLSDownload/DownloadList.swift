@@ -2,7 +2,7 @@ import SwiftUI
 
 struct DownloadHome: View {
     @ObservedObject var library: DownloadLibrary
-    let openSettings: () -> Void
+    let openSettings: (() -> Void)?
     @StateObject private var tabs = BrowserTabs()
     @Environment(\.scenePhase) private var scenePhase
     @State private var path: [DownloadLibrary.Folder] = []
@@ -44,7 +44,7 @@ struct DownloadHome: View {
 private struct DownloadList: View {
     @ObservedObject var library: DownloadLibrary
     let folder: DownloadLibrary.Folder?
-    let openSettings: () -> Void
+    let openSettings: (() -> Void)?
     let openBrowser: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -175,7 +175,7 @@ private struct DownloadList: View {
                     .accessibilityIdentifier("downloads.done")
             }
         } else {
-            if folder == nil {
+            if folder == nil, let openSettings {
                 ToolbarItem(placement: .topBarLeading) { AppSettingsButton(action: openSettings) }
             }
             if !completed.isEmpty {
