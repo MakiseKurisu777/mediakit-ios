@@ -45,6 +45,26 @@ private struct ToolBoxView: View {
     private var itemWidth: CGFloat { min(tabWidth, 92) }
 
     var body: some View {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            tabletTabs
+        } else {
+            TabView(selection: $selected) {
+                Tab(Tool.downloads.title, systemImage: Tool.downloads.symbol, value: .downloads) {
+                    DownloadHome(library: library)
+                }
+                Tab(Tool.extract.title, systemImage: Tool.extract.symbol, value: .extract) {
+                    NavigationStack { ExtractHome() }
+                }
+                Tab(Tool.upscale.title, systemImage: Tool.upscale.symbol, value: .upscale) {
+                    NavigationStack { WorkspaceView() }
+                }
+            }
+            .tabViewStyle(.tabBarOnly)
+        }
+    }
+
+    // Regular-width native iPad tabs are top-aligned. Keep the bottom placement for tablets.
+    private var tabletTabs: some View {
         VStack(spacing: 0) {
             ZStack {
                 DownloadHome(library: library).modifier(Visibility(isSelected: selected == .downloads))

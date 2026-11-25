@@ -1,20 +1,35 @@
+import UIKit
 import XCTest
 
 @MainActor
 final class MediaKitUITests: XCTestCase {
-    func testToolSwitchingAndScrolling() {
+    func testBarSwitchingAndScrolling() {
         continueAfterFailure = false
         let app = XCUIApplication()
         XCUIDevice.shared.orientation = .portrait
         app.launch()
 
-        let downloads = app.buttons["tool.downloads"]
-        let extract = app.buttons["tool.extract"]
-        let upscale = app.buttons["tool.upscale"]
+        let downloads = tool("下载", id: "downloads", in: app)
+        let extract = tool("提取", id: "extract", in: app)
+        let upscale = tool("超分", id: "upscale", in: app)
         XCTAssertTrue(downloads.waitForExistence(timeout: 12))
-        XCTAssertLessThan(upscale.frame.maxX - downloads.frame.minX, 290)
         XCTAssertTrue(downloads.isSelected)
         capture("Downloads", app)
+
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            XCTAssertEqual(app.tabBars.firstMatch.buttons.count, 3)
+            XCTAssertLessThan(downloads.frame.midX, extract.frame.midX)
+            XCTAssertLessThan(extract.frame.midX, upscale.frame.midX)
+            XCTAssertGreaterThan(downloads.frame.midY, app.frame.midY)
+            if #available(iOS 26.0, *) {
+                downloads.press(forDuration: 0.55, thenDragTo: extract,
+                                withVelocity: .slow, thenHoldForDuration: 0.45)
+                XCTAssertTrue(extract.isSelected)
+                XCTAssertTrue(app.navigationBars["提取"].exists)
+                capture("DraggedTab", app)
+                downloads.tap()
+            }
+        }
 
         extract.tap()
         XCTAssertTrue(extract.isSelected)
@@ -61,7 +76,7 @@ final class MediaKitUITests: XCTestCase {
         let close = app.buttons["browser.close"]
         let address = app.buttons["browser.address"]
         XCTAssertTrue(close.waitForExistence(timeout: 6) && close.isHittable)
-        let downloads = app.buttons["tool.downloads"]
+        let downloads = tool("下载", id: "downloads", in: app)
         XCTAssertFalse(downloads.exists && downloads.isHittable)
         XCTAssertTrue(address.isHittable)
         XCTAssertFalse(close.frame.intersects(address.frame))
@@ -94,11 +109,18 @@ final class MediaKitUITests: XCTestCase {
             XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 4))
         }
         capture("Folder", app)
-        app.buttons["tool.extract"].tap()
+        tool("提取", id: "extract", in: app).tap()
         downloads.tap()
         XCTAssertTrue(app.navigationBars["Archive"].exists)
         app.navigationBars["Archive"].buttons.firstMatch.tap()
         XCTAssertTrue(app.navigationBars["下载"].waitForExistence(timeout: 4))
+    }
+
+    private func tool(_ title: String, id: String, in app: XCUIApplication) -> XCUIElement {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            return app.buttons["tool.\(id)"]
+        }
+        return app.tabBars.buttons[title]
     }
 
     private func item(_ identifier: String, in app: XCUIApplication) -> XCUIElement {

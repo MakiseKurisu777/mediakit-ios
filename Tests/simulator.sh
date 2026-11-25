@@ -17,7 +17,16 @@ app="$derived/Build/Products/Debug-iphonesimulator/MediaKit.app"
 
 mkdir -p Build/Previews
 device=
+recording_pid=
+stop_recording() {
+    if [[ -n "$recording_pid" ]]; then
+        kill -INT "$recording_pid" 2>/dev/null || true
+        wait "$recording_pid" || true
+        recording_pid=
+    fi
+}
 cleanup() {
+    stop_recording
     if [[ -n "$device" ]]; then
         xcrun simctl shutdown "$device" || true
         xcrun simctl delete "$device" || true
@@ -76,6 +85,10 @@ print(next((item for item in types if item["name"] == preferred), types[-1])["id
     cp "$sample" "$movies/Interview A.mp4"
 
     result="$root/Build/$family.xcresult"
+    if [[ "$family" = iPhone && "${CAPTURE_TAB_GESTURE:-false}" = true ]]; then
+        xcrun simctl io "$device" recordVideo --codec=h264 --force "$root/Build/iPhone-tab-check.mov" &
+        recording_pid=$!
+    fi
     "${xcode[@]}" -destination "id=$device" -parallel-testing-enabled NO \
         -resultBundlePath "$result" test-without-building &
     test_pid=$!
@@ -98,6 +111,7 @@ print(next((item for item in types if item["name"] == preferred), types[-1])["id
     else
         failures=$((failures + 1))
     fi
+    stop_recording
     xcrun xcresulttool export attachments --path "$result" --output-path "$root/Build/Previews/$family" || true
     cleanup
     device=
