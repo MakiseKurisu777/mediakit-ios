@@ -7,8 +7,8 @@ prefix="$build/FFmpeg-iphoneos"
 if [[ ! -f "$prefix/lib/libavformat.a" || ! -f "$prefix/FFmpeg-LICENSE.txt" ]]; then
     bash Scripts/build-ffmpeg.sh iphoneos
 fi
-xcodebuild -project MediaKit.xcodeproj -target MediaKit -configuration Release \
-    -sdk iphoneos ARCHS=arm64 ONLY_ACTIVE_ARCH=NO SYMROOT="$build/Products" OBJROOT="$build/Objects" \
+xcodebuild -project MediaKit.xcodeproj -scheme MediaKit -configuration Release \
+    -destination 'generic/platform=iOS' ARCHS=arm64 ONLY_ACTIVE_ARCH=NO SYMROOT="$build/Products" OBJROOT="$build/Objects" \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
 app="$build/Products/Release-iphoneos/MediaKit.app"
 test -x "$app/MediaKit"

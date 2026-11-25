@@ -113,6 +113,8 @@ enum ClipnestError: LocalizedError, Equatable {
 }
 
 struct ResolverConnection: Equatable, Sendable {
+    static let preferenceKey = "resolverURL"
+
     let baseURL: URL
     let apiKey: String
 

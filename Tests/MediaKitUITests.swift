@@ -3,6 +3,57 @@ import XCTest
 
 @MainActor
 final class MediaKitUITests: XCTestCase {
+    func testSettingsFromAllTools() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        for (title, id) in [("下载", "downloads"), ("提取", "extract"), ("超分", "upscale")] {
+            tool(title, id: id, in: app).tap()
+            app.buttons["app.settings"].tap()
+            let backup = item("settings.backups", in: app)
+            XCTAssertTrue(backup.waitForExistence(timeout: 5))
+            XCTAssertTrue(item("settings.resolver", in: app).exists)
+            if id == "downloads" {
+                backup.tap()
+                XCTAssertTrue(app.buttons["backup.create"].waitForExistence(timeout: 5))
+                XCTAssertTrue(app.buttons["backup.restore"].exists)
+                XCTAssertTrue(app.buttons["backup.location"].exists)
+                capture("BackupSettings", app)
+                app.navigationBars["备份与恢复"].buttons.firstMatch.tap()
+            }
+            app.buttons["settings.done"].tap()
+            XCTAssertTrue(tool(title, id: id, in: app).isSelected)
+        }
+    }
+
+    func testNativePlaybackScrubbing() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        item("folder.Archive", in: app).tap()
+        findMovie("Interview A", in: app).tap()
+        let pause = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Pause' OR label CONTAINS '暂停'")).firstMatch
+        if pause.waitForExistence(timeout: 4) { pause.tap() }
+        capture("NativePlayer", app)
+        let sliders = app.sliders.allElementsBoundByIndex.filter(\.isHittable)
+        guard let position = sliders.max(by: { $0.frame.width < $1.frame.width }) else {
+            XCTFail("The native playback scrubber was unavailable")
+            return
+        }
+        let before = String(describing: position.value ?? "")
+        position.coordinate(withNormalizedOffset: CGVector(dx: 0.18, dy: 0.5))
+            .press(forDuration: 0.1, thenDragTo: position.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5)))
+        let changed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            String(describing: position.value ?? "") != before
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 3), .completed)
+        XCTAssertTrue(position.exists)
+        print("Native playback position after a single drag: \(before) → \(String(describing: position.value ?? ""))")
+        capture("ScrubbedPlayer", app)
+    }
+
     func testBarSwitchingAndScrolling() {
         continueAfterFailure = false
         let app = XCUIApplication()

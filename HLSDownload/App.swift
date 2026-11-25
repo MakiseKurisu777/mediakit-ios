@@ -40,36 +40,49 @@ private struct ToolBoxView: View {
     }
 
     @State private var selected = Tool.downloads
+    @State private var settingsShown = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .caption2) private var tabWidth = 72.0
     private var itemWidth: CGFloat { min(tabWidth, 92) }
 
     var body: some View {
+        tabs
+            .sheet(isPresented: $settingsShown) { AppSettings(library: library) }
+    }
+
+    @ViewBuilder
+    private var tabs: some View {
         if UIDevice.current.userInterfaceIdiom == .pad {
             tabletTabs
         } else {
             TabView(selection: $selected) {
                 Tab(Tool.downloads.title, systemImage: Tool.downloads.symbol, value: .downloads) {
-                    DownloadHome(library: library)
+                    downloads
                 }
                 Tab(Tool.extract.title, systemImage: Tool.extract.symbol, value: .extract) {
-                    NavigationStack { ExtractHome() }
+                    extractor
                 }
                 Tab(Tool.upscale.title, systemImage: Tool.upscale.symbol, value: .upscale) {
-                    NavigationStack { WorkspaceView() }
+                    upscaler
                 }
             }
             .tabViewStyle(.tabBarOnly)
         }
     }
 
+    private func openSettings() { settingsShown = true }
+
+    private var downloads: some View { DownloadHome(library: library, openSettings: openSettings) }
+    private var extractor: some View { NavigationStack { ExtractHome(openSettings: openSettings) } }
+    private var upscaler: some View { NavigationStack { WorkspaceView(openSettings: openSettings) } }
+
     // Regular-width native iPad tabs are top-aligned. Keep the bottom placement for tablets.
     private var tabletTabs: some View {
         VStack(spacing: 0) {
             ZStack {
-                DownloadHome(library: library).modifier(Visibility(isSelected: selected == .downloads))
-                NavigationStack { ExtractHome() }.modifier(Visibility(isSelected: selected == .extract))
-                NavigationStack { WorkspaceView() }.modifier(Visibility(isSelected: selected == .upscale))
+                downloads.modifier(Visibility(isSelected: selected == .downloads))
+                extractor.modifier(Visibility(isSelected: selected == .extract))
+                upscaler.modifier(Visibility(isSelected: selected == .upscale))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             tabBar

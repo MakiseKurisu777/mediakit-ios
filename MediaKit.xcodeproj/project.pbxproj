@@ -127,6 +127,23 @@
         200000000000000000000011 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserScreen.swift; sourceTree = "<group>"; };
         200000000000000000000012 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoviePlayer.swift; sourceTree = "<group>"; };
 
+        100000000000000000000034 = {isa = PBXBuildFile; fileRef = 200000000000000000000034; };
+        100000000000000000000035 = {isa = PBXBuildFile; fileRef = 200000000000000000000035; };
+        100000000000000000000036 = {isa = PBXBuildFile; productRef = 800000000000000000000002; };
+        200000000000000000000034 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupArchive.swift; sourceTree = "<group>"; };
+        200000000000000000000035 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSettings.swift; sourceTree = "<group>"; };
+
+        800000000000000000000001 = {
+            isa = XCRemoteSwiftPackageReference;
+            repositoryURL = "https://github.com/weichsel/ZIPFoundation.git";
+            requirement = {kind = exactVersion; version = 0.9.21; };
+        };
+        800000000000000000000002 = {
+            isa = XCSwiftPackageProductDependency;
+            package = 800000000000000000000001;
+            productName = ZIPFoundation;
+        };
+
         300000000000000000000001 = {
             isa = PBXGroup;
             children = (
@@ -175,6 +192,8 @@
                 200000000000000000000031,
                 200000000000000000000032,
                 200000000000000000000033,
+                200000000000000000000034,
+                200000000000000000000035,
             );
             path = HLSDownload;
             sourceTree = "<group>";
@@ -222,6 +241,8 @@
                 10000000000000000000002E,
                 10000000000000000000002F,
                 100000000000000000000033,
+                100000000000000000000034,
+                100000000000000000000035,
             );
             runOnlyForDeploymentPostprocessing = 0;
         };
@@ -243,7 +264,7 @@
         400000000000000000000003 = {
             isa = PBXFrameworksBuildPhase;
             buildActionMask = 2147483647;
-            files = ();
+            files = (100000000000000000000036);
             runOnlyForDeploymentPostprocessing = 0;
         };
 
@@ -254,6 +275,7 @@
             buildRules = ();
             dependencies = ();
             name = MediaKit;
+            packageProductDependencies = (800000000000000000000002);
             productName = MediaKit;
             productReference = 20000000000000000000000D;
             productType = "com.apple.product-type.application";
@@ -272,6 +294,7 @@
             hasScannedForEncodings = 0;
             knownRegions = ("zh-Hans", en, Base);
             mainGroup = 300000000000000000000001;
+            packageReferences = (800000000000000000000001);
             productRefGroup = 300000000000000000000004;
             projectDirPath = "";
             projectRoot = "";

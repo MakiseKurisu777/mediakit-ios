@@ -64,6 +64,8 @@ jobs:
           Build/TransportTests
       - name: Test share link resolution
         run: bash Tests/test-resolver.sh
+      - name: Test backup ZIP export, restore and deletion
+        run: bash Tests/test-backup.sh
       - name: Build unsigned iPhone and iPad IPA
         run: bash Scripts/build-ipa.sh
       - name: Verify iPhone and iPad bundle configuration
@@ -106,7 +108,7 @@ jobs:
         with:
           path: Build/FFmpeg-iphonesimulator
           key: ${{ steps.simulator-library.outputs.cache-primary-key }}
-      - name: Test navigation and batch moves on iPhone and iPad
+      - name: Test navigation, playback and settings on iPhone and iPad
         timeout-minutes: 17
         env:
           CAPTURE_TAB_GESTURE: ${{ inputs.capture_tab_gesture }}

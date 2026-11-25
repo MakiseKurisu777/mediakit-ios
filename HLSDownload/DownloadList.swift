@@ -2,6 +2,7 @@ import SwiftUI
 
 struct DownloadHome: View {
     @ObservedObject var library: DownloadLibrary
+    let openSettings: () -> Void
     @StateObject private var tabs = BrowserTabs()
     @Environment(\.scenePhase) private var scenePhase
     @State private var path: [DownloadLibrary.Folder] = []
@@ -29,7 +30,7 @@ struct DownloadHome: View {
     }
 
     private func page(in folder: DownloadLibrary.Folder?) -> some View {
-        DownloadList(library: library, folder: folder) {
+        DownloadList(library: library, folder: folder, openSettings: openSettings) {
             browser = BrowserPresentation(folder: folder)
         }
     }
@@ -43,6 +44,7 @@ struct DownloadHome: View {
 private struct DownloadList: View {
     @ObservedObject var library: DownloadLibrary
     let folder: DownloadLibrary.Folder?
+    let openSettings: () -> Void
     let openBrowser: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -55,7 +57,7 @@ private struct DownloadList: View {
     @State private var showCreateFolder = false
     @State private var folderName = ""
     @State private var request: StreamRequest?
-    @State private var preview: DownloadLibrary.Movie?
+    @State private var preview: MoviePlaybackRequest?
     @State private var details: DownloadLibrary.Movie?
     @State private var deleteTarget: DownloadLibrary.Movie?
     @State private var moveRequest: MoveRequest?
@@ -129,7 +131,7 @@ private struct DownloadList: View {
                 if selection.isEmpty, isEditing { setEditing(false) }
             }
         }
-        .fullScreenCover(item: $preview) { MoviePlayerScreen(movie: $0) }
+        .background { MoviePlayerPresenter(request: $preview).allowsHitTesting(false) }
         .sheet(item: $details) { MovieDetails(movie: $0, library: library) }
         .alert("添加 M3U8 链接", isPresented: $showPaste) {
             TextField("https://…", text: $pasteText).keyboardType(.URL).textInputAutocapitalization(.never)
@@ -173,6 +175,9 @@ private struct DownloadList: View {
                     .accessibilityIdentifier("downloads.done")
             }
         } else {
+            if folder == nil {
+                ToolbarItem(placement: .topBarLeading) { AppSettingsButton(action: openSettings) }
+            }
             if !completed.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("选择") { setEditing(true) }
@@ -281,7 +286,7 @@ private struct DownloadList: View {
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(selected ? .isSelected : [])
             } else {
-                Button { preview = movie } label: { movieLabel(movie) }
+                Button { preview = MoviePlaybackRequest(url: movie.url) } label: { movieLabel(movie) }
                     .buttonStyle(.plain)
                     .contextMenu { movieActions(movie) }
                 Menu {
@@ -368,6 +373,11 @@ private struct DownloadList: View {
     @ViewBuilder
     private func movieActions(_ movie: DownloadLibrary.Movie) -> some View {
         Button { details = movie } label: { Label("视频详情", systemImage: "info.circle") }
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            Button { preview = MoviePlaybackRequest(url: movie.url, landscape: true) } label: {
+                Label("横屏播放", systemImage: "iphone.landscape")
+            }
+        }
         Button { moveRequest = MoveRequest(movies: [movie]) } label: { Label("移到文件夹", systemImage: "folder") }
         ShareLink(item: movie.url) { Label("分享或存到文件", systemImage: "square.and.arrow.up") }
         Button(role: .destructive) { deleteTarget = movie } label: { Label("删除", systemImage: "trash") }

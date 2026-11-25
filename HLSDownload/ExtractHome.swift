@@ -14,8 +14,6 @@ final class ClipnestModel {
     }
 
     var input = ""
-    var settingsShown = false
-    private(set) var server = UserDefaults.standard.string(forKey: "resolverURL") ?? ""
     private(set) var post: Post?
     private(set) var selection: Set<Int> = []
     private(set) var savedImages: Set<Int> = []
@@ -64,6 +62,7 @@ final class ClipnestModel {
             notice = Notice(text: ClipnestError.invalidLink.localizedDescription, error: true)
             return
         }
+        let server = UserDefaults.standard.string(forKey: ResolverConnection.preferenceKey) ?? ""
         let connection = server.isEmpty ? nil : try? ResolverConnection(address: server, apiKey: KeyStore.read())
         let refresh = link.url == lastURL
         lastURL = link.url
@@ -92,22 +91,6 @@ final class ClipnestModel {
         guard !busy, let demo = MediaLibrary.demo(album: album) else { return }
         notice = nil
         replacePost(demo)
-    }
-
-    func setConnection(_ connection: ResolverConnection) throws {
-        try KeyStore.save(connection.apiKey)
-        server = connection.baseURL.absoluteString
-        UserDefaults.standard.set(server, forKey: "resolverURL")
-        notice = nil
-        lastURL = nil
-        if !input.isEmpty { parse() }
-    }
-
-    func clearConnection() throws {
-        try KeyStore.clear()
-        server = ""
-        UserDefaults.standard.removeObject(forKey: "resolverURL")
-        lastURL = nil
     }
 
     func copyCaption() {
@@ -290,6 +273,7 @@ struct Card: ViewModifier {
 }
 
 struct ExtractHome: View {
+    let openSettings: () -> Void
     @State private var model = ClipnestModel()
     @FocusState private var linkFocused: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -335,13 +319,7 @@ struct ExtractHome: View {
         .tint(Palette.accent)
         .navigationTitle("提取")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("解析服务设置", systemImage: "gearshape") { model.settingsShown = true }
-                    .disabled(model.busy)
-            }
-        }
-        .sheet(isPresented: $model.settingsShown) {
-            ConnectionView(model: model)
+            ToolbarItem(placement: .topBarLeading) { AppSettingsButton(action: openSettings) }
         }
         .sheet(item: $model.sheet) { preview in
             switch preview {
@@ -468,61 +446,60 @@ struct CaptionCard: View {
 
 struct ConnectionView: View {
     @Environment(\.dismiss) private var dismiss
-    let model: ClipnestModel
+    @AppStorage(ResolverConnection.preferenceKey) private var server = ""
     @State private var address = ""
     @State private var apiKey = ""
     @State private var errorMessage: String?
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextField("https://你的服务地址", text: $address)
-                        .keyboardType(.URL)
-                        .textContentType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityLabel("解析服务地址")
-                    SecureField("API Key", text: $apiKey)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                } header: {
-                    Text("Douyin TikTok Download API")
-                } footer: {
-                    Text("MediaKit 默认直接读取抖音公开分享页。若你有自己的 HTTPS 解析服务，可以配置为备用。")
+        Form {
+            Section {
+                TextField("https://你的服务地址", text: $address)
+                    .keyboardType(.URL)
+                    .textContentType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .accessibilityLabel("解析服务地址")
+                SecureField("API Key", text: $apiKey)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            } header: {
+                Text("Douyin TikTok Download API")
+            } footer: {
+                Text("MediaKit 默认直接读取抖音公开分享页。若你有自己的 HTTPS 解析服务，可以配置为备用。")
+            }
+            if let errorMessage {
+                Text(errorMessage).foregroundStyle(Palette.failure)
+            }
+            if !server.isEmpty {
+                Button("移除连接", role: .destructive) {
+                    do {
+                        try KeyStore.clear()
+                        server = ""
+                        dismiss()
+                    } catch { errorMessage = error.localizedDescription }
                 }
-                if let errorMessage {
-                    Text(errorMessage).foregroundStyle(Palette.failure)
-                }
-                if !model.server.isEmpty {
-                    Button("移除连接", role: .destructive) {
-                        do { try model.clearConnection(); dismiss() }
-                        catch { errorMessage = error.localizedDescription }
+            }
+        }
+        .navigationTitle("备用解析服务")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("保存") {
+                    do {
+                        let connection = try ResolverConnection(address: address, apiKey: apiKey)
+                        try KeyStore.save(connection.apiKey)
+                        server = connection.baseURL.absoluteString
+                        dismiss()
+                    } catch {
+                        errorMessage = error.localizedDescription
                     }
-                }
+                }.fontWeight(.semibold)
             }
-            .navigationTitle("备用解析服务")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
-                        do {
-                            let connection = try ResolverConnection(address: address, apiKey: apiKey)
-                            try model.setConnection(connection)
-                            dismiss()
-                        } catch {
-                            errorMessage = error.localizedDescription
-                        }
-                    }.fontWeight(.semibold)
-                }
-            }
-            .onAppear {
-                address = model.server
-                apiKey = KeyStore.read()
-            }
+        }
+        .onAppear {
+            address = server
+            apiKey = KeyStore.read()
         }
     }
 }

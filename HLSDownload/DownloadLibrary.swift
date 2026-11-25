@@ -84,6 +84,7 @@ final class DownloadLibrary: ObservableObject {
     @Published private(set) var movies: [Movie] = []
     @Published private(set) var folders: [Folder] = []
     @Published private(set) var metadata: [Movie: MovieMetadata] = [:]
+    @Published private(set) var backupInProgress = false
     @Published var error: String?
     let downloader = HLSDownloader()
     private let staging = FileManager.default.temporaryDirectory.appendingPathComponent("HLS-Staging", isDirectory: true)
@@ -96,6 +97,7 @@ final class DownloadLibrary: ObservableObject {
     }
 
     func enqueue(_ choice: StreamChoice, context: RequestContext, title: String, folder: Folder? = nil) {
+        guard !backupInProgress else { error = FolderError.backupInProgress.localizedDescription; return }
         entries.append(Entry(title: Self.cleanTitle(title), choice: choice, context: context, folder: folder))
         startNext()
     }
@@ -118,6 +120,7 @@ final class DownloadLibrary: ObservableObject {
     func dismiss(_ id: UUID) { entries.removeAll { $0.id == id && $0.canRetry } }
 
     func delete(_ movie: Movie) {
+        guard !backupInProgress else { error = FolderError.backupInProgress.localizedDescription; return }
         do {
             try FileManager.default.removeItem(at: movie.url)
             refresh()
@@ -127,6 +130,7 @@ final class DownloadLibrary: ObservableObject {
     }
 
     func createFolder(named value: String) throws -> Folder {
+        guard !backupInProgress else { throw FolderError.backupInProgress }
         let name = value.trimmingCharacters(in: .whitespacesAndNewlines)
         let forbidden = CharacterSet(charactersIn: "/\\:*?\"<>|").union(.controlCharacters)
         guard !name.isEmpty, !name.hasPrefix("."), name.utf8.count <= 200,
@@ -149,6 +153,7 @@ final class DownloadLibrary: ObservableObject {
     }
 
     func move(_ batch: [Movie], to folder: Folder?) -> MoveResult {
+        guard !backupInProgress else { return MoveResult(completed: [], error: FolderError.backupInProgress.localizedDescription) }
         let requested = Set(batch.map(\.id))
         var completed = Set<URL>()
         var firstFailure: String?
@@ -172,17 +177,20 @@ final class DownloadLibrary: ObservableObject {
     }
 
     private enum FolderError: LocalizedError {
-        case invalidName, nameTaken
+        case invalidName, nameTaken, backupInProgress, downloadInProgress
 
         var errorDescription: String? {
             switch self {
             case .invalidName: "请输入有效的文件夹名称。"
             case .nameTaken: "已经有同名的文件或文件夹。"
+            case .backupInProgress: "备份或恢复正在进行，请稍后再试。"
+            case .downloadInProgress: "请先等待视频下载结束，或取消正在进行的下载。"
             }
         }
     }
 
     func refresh() {
+        guard !backupInProgress else { return }
         do {
             let root = try children(of: moviesFolder())
             let subfolders: [(Folder, URL)] = root.compactMap { url in
@@ -222,7 +230,7 @@ final class DownloadLibrary: ObservableObject {
     }
 
     private func startNext() {
-        guard active == nil, let entry = entries.first(where: \.isQueued)
+        guard !backupInProgress, active == nil, let entry = entries.first(where: \.isQueued)
         else { return }
         update(entry.id, to: .preparing)
         let task = Task { await run(entry) }
@@ -280,6 +288,20 @@ final class DownloadLibrary: ObservableObject {
     private func update(_ id: UUID, to state: Entry.State) {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
         entries[index].state = state
+    }
+
+    func beginBackup() throws -> URL {
+        guard !backupInProgress else { throw FolderError.backupInProgress }
+        guard active == nil else { throw FolderError.downloadInProgress }
+        let folder = try moviesFolder()
+        backupInProgress = true
+        return folder
+    }
+
+    func endBackup() {
+        backupInProgress = false
+        refresh()
+        startNext()
     }
 
     private func moviesFolder() throws -> URL {
