@@ -56,7 +56,7 @@ enum BackupChecks {
         try manager.copyItem(at: zip, to: invalid)
         do {
             let archive = try Archive(url: invalid, accessMode: .update)
-            try archive.addEntry(with: "Extra.txt", type: .file, uncompressedSize: 1) { _, _ in Data([7]) }
+            try archive.addEntry(with: "Extra.txt", type: .file, uncompressedSize: Int64(1)) { _, _ in Data([7]) }
         }
         do {
             _ = try BackupArchive.restore(from: invalid, library: library, progress: Progress(totalUnitCount: 0))

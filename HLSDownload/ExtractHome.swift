@@ -62,8 +62,10 @@ final class ClipnestModel {
             notice = Notice(text: ClipnestError.invalidLink.localizedDescription, error: true)
             return
         }
-        let server = UserDefaults.standard.string(forKey: ResolverConnection.preferenceKey) ?? ""
-        let connection = server.isEmpty ? nil : try? ResolverConnection(address: server, apiKey: KeyStore.read())
+        let preferences = UserDefaults.standard
+        let server = preferences.string(forKey: ResolverConnection.preferenceKey) ?? ""
+        let requiresKey = preferences.bool(forKey: ResolverConnection.needsKeyConfirmation)
+        let connection = server.isEmpty || requiresKey ? nil : try? ResolverConnection(address: server, apiKey: KeyStore.read())
         let refresh = link.url == lastURL
         lastURL = link.url
         start(.parsing) { _ in
@@ -447,6 +449,7 @@ struct CaptionCard: View {
 struct ConnectionView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage(ResolverConnection.preferenceKey) private var server = ""
+    @AppStorage(ResolverConnection.needsKeyConfirmation) private var requiresKey = false
     @State private var address = ""
     @State private var apiKey = ""
     @State private var errorMessage: String?
@@ -476,6 +479,7 @@ struct ConnectionView: View {
                     do {
                         try KeyStore.clear()
                         server = ""
+                        requiresKey = false
                         dismiss()
                     } catch { errorMessage = error.localizedDescription }
                 }
@@ -490,6 +494,7 @@ struct ConnectionView: View {
                         let connection = try ResolverConnection(address: address, apiKey: apiKey)
                         try KeyStore.save(connection.apiKey)
                         server = connection.baseURL.absoluteString
+                        requiresKey = false
                         dismiss()
                     } catch {
                         errorMessage = error.localizedDescription
@@ -499,7 +504,7 @@ struct ConnectionView: View {
         }
         .onAppear {
             address = server
-            apiKey = KeyStore.read()
+            apiKey = requiresKey ? "" : KeyStore.read()
         }
     }
 }

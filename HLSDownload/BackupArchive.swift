@@ -22,13 +22,14 @@ enum BackupArchive {
     }
 
     enum Issue: LocalizedError {
-        case appFolder, invalidArchive, inconsistentLibrary
+        case appFolder, invalidArchive, inconsistentLibrary, unsupportedName(String)
 
         var errorDescription: String? {
             switch self {
             case .appFolder: "请选择 MediaKit 文件夹之外的位置，例如「我的 iPhone」下自己新建的文件夹。"
             case .invalidArchive: "无法验证此文件。请选择完整的 MediaKit ZIP 备份。"
             case .inconsistentLibrary: "备份期间视频目录发生了变化，请重试。"
+            case .unsupportedName(let name): "请先在「文件」中重命名「\(name)」，再创建备份。"
             }
         }
     }
@@ -88,7 +89,8 @@ enum BackupArchive {
             let attributes = try url.resourceValues(forKeys: fileKeys)
             guard attributes.isSymbolicLink != true else { continue }
             let name = url.lastPathComponent
-            if attributes.isDirectory == true, validComponent(name) {
+            if attributes.isDirectory == true {
+                guard validComponent(name) else { throw Issue.unsupportedName(name) }
                 sources.append((url, libraryPath + name + "/", 0))
                 for video in try children(of: url) where try isVideo(video) {
                     sources.append((video, libraryPath + name + "/" + video.lastPathComponent, try size(of: video)))
@@ -148,7 +150,7 @@ enum BackupArchive {
         progress.totalUnitCount = max(1, bytes + 1)
         for entry in all {
             let path = entry.path.hasSuffix("/") ? String(entry.path.dropLast()) : entry.path
-            guard names.insert(normalized(path)).inserted else { throw Issue.invalidArchive }
+            guard names.insert(path.precomposedStringWithCanonicalMapping).inserted else { throw Issue.invalidArchive }
             if path == manifestPath { continue }
             guard path.hasPrefix(libraryPath) else { throw Issue.invalidArchive }
             let components = path.dropFirst(libraryPath.count).split(separator: "/", omittingEmptySubsequences: false)
@@ -266,18 +268,14 @@ enum BackupArchive {
         value.rangeOfCharacter(from: CharacterSet(charactersIn: "/\\").union(.controlCharacters)) == nil
     }
 
-    private static func normalized(_ path: String) -> String {
-        path.folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
-            .precomposedStringWithCanonicalMapping
-    }
-
     private static func children(of url: URL) throws -> [URL] {
         try manager.contentsOfDirectory(at: url, includingPropertiesForKeys: Array(fileKeys), options: .skipsHiddenFiles)
     }
 
     private static func isVideo(_ url: URL) throws -> Bool {
-        guard url.pathExtension.lowercased() == "mp4", validComponent(url.lastPathComponent) else { return false }
-        return try regularFile(url)
+        guard url.pathExtension.lowercased() == "mp4", try regularFile(url) else { return false }
+        guard validComponent(url.lastPathComponent) else { throw Issue.unsupportedName(url.lastPathComponent) }
+        return true
     }
 
     private static func regularFile(_ url: URL) throws -> Bool {

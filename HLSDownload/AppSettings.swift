@@ -55,6 +55,7 @@ private struct BackupSettings: View {
     @ObservedObject var library: DownloadLibrary
     @AppStorage("backupFolderBookmark") private var bookmark: Data?
     @AppStorage(ResolverConnection.preferenceKey) private var resolverAddress = ""
+    @AppStorage(ResolverConnection.needsKeyConfirmation) private var requiresKey = false
     @State private var folder: URL?
     @State private var items: [BackupArchive.Item] = []
     @State private var picker: Picker = .folder
@@ -235,13 +236,17 @@ private struct BackupSettings: View {
             defer { if accessed { folder?.stopAccessingSecurityScopedResource() } }
             return try BackupArchive.restore(from: file, library: library, progress: progress)
         }) { result in
-            if resolverAddress.isEmpty, let address = result.resolverAddress.flatMap(ResolverConnection.address) {
-                resolverAddress = address.absoluteString
-            }
-            message = "已恢复 \(result.copied) 个视频。"
+            var summary = "已恢复 \(result.copied) 个视频。"
             if result.alreadyPresent > 0 {
-                message = "已恢复 \(result.copied) 个视频，跳过 \(result.alreadyPresent) 个相同文件。"
+                summary = "已恢复 \(result.copied) 个视频，跳过 \(result.alreadyPresent) 个相同文件。"
             }
+            if resolverAddress.isEmpty, let address = result.resolverAddress.flatMap(ResolverConnection.address) {
+                // A previous installation's key can outlive its preference file.
+                requiresKey = true
+                resolverAddress = address.absoluteString
+                summary += "如需使用备用解析服务，请重新填写 API Key。"
+            }
+            message = summary
         }
     }
 
