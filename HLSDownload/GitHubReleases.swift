@@ -57,12 +57,12 @@ struct GHAsset: Identifiable, Decodable, Hashable, Sendable {
     var symbol: String {
         let ext = (name as NSString).pathExtension.lowercased()
         switch ext {
-        case "ipa", "apk", "dmg", "pkg", "zip", "tar", "gz", "7z", "rar", "xz", "bz2": "shippingbox"
-        case "dylib", "deb", "framework": "puzzlepiece.extension"
-        case "json", "txt", "md", "yml", "yaml", "plist": "doc.text"
-        case "png", "jpg", "jpeg", "heic", "webp": "photo"
-        case "mp4", "mov", "mkv": "film"
-        default: "doc"
+        case "ipa", "apk", "dmg", "pkg", "zip", "tar", "gz", "7z", "rar", "xz", "bz2": return "shippingbox"
+        case "dylib", "deb", "framework": return "puzzlepiece.extension"
+        case "json", "txt", "md", "yml", "yaml", "plist": return "doc.text"
+        case "png", "jpg", "jpeg", "heic", "webp": return "photo"
+        case "mp4", "mov", "mkv": return "film"
+        default: return "doc"
         }
     }
 
@@ -147,7 +147,7 @@ enum GitHubService {
 
     private static func firstSuccess(urls: [String]) async throws -> GHRelease {
         var lastError: Error?
-        try await withThrowingTaskGroup(of: GHRelease.self) { group in
+        return try await withThrowingTaskGroup(of: GHRelease.self) { group in
             for string in urls {
                 guard let url = URL(string: string) else { continue }
                 group.addTask { try await fetch(url) }
