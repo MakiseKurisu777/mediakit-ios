@@ -10,6 +10,8 @@ on:
         options:
           - xcode-27
           - macos-26
+          - macos-15
+          - macos-14
       slides_sample:
         description: Optional public Douyin album to verify
         type: string
