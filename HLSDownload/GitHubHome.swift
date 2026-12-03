@@ -12,7 +12,7 @@ struct GitHubHome: View {
     @State private var showReadme = false
     @State private var naming = false
     @State private var newName = ""
-    @State private var showLog = false""
+    @State private var showLog = false
     @FocusState private var linkFocused: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
 
