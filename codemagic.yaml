@@ -1,0 +1,71 @@
+workflows:
+  mediakit-unsigned:
+    name: MediaKit unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
+      python: 3.11.9
+      vars:
+        PIP_CACHE_DIR: $HOME/.cache/pip
+    cache:
+      cache_paths:
+        - $HOME/.cache/pip
+        - $CM_BUILD_DIR/.build/models
+        - $CM_BUILD_DIR/.build/coreml-env
+        - $CM_BUILD_DIR/Build/FFmpeg-iphoneos
+        - $HOME/Library/Caches/org.swift.swiftpm
+    scripts:
+      - name: Preflight
+        script: python3 Scripts/preflight.py
+
+      - name: Convert Core ML models
+        script: |
+          if [ -f ".build/models/PhotoDetail.mlpackage/Manifest.json" ]; then
+            echo "Core ML 模型命中缓存，跳过转换"
+          else
+            bash Scripts/models.sh --convert
+          fi
+
+      - name: Compile Core ML models
+        script: bash Scripts/models.sh
+
+      - name: Run unit tests
+        script: |
+          mkdir -p Build
+          swiftc HLSDownload/HLS.swift Tests/PlaylistTests.swift -o Build/PlaylistTests
+          Build/PlaylistTests
+          xcrun clang -I Media -c Tests/TransportRemuxStub.c -o Build/TransportRemuxStub.o
+          swiftc -import-objc-header Media/Remux.h HLSDownload/HLS.swift HLSDownload/Downloader.swift \
+            Tests/TransportTests.swift Build/TransportRemuxStub.o -o Build/TransportTests
+          Build/TransportTests
+          bash Tests/test-backup.sh
+
+      - name: Build unsigned IPA
+        script: |
+          if [ ! -f "Build/FFmpeg-iphoneos/lib/libavformat.a" ]; then
+            echo "首次构建需要编译 FFmpeg，大约 15 分钟"
+          fi
+          bash Scripts/build-ipa.sh
+
+      - name: Verify bundle
+        script: |
+          app=Build/Products/Release-iphoneos/MediaKit.app
+          test "$(/usr/libexec/PlistBuddy -c 'Print :UIDeviceFamily:0' "$app/Info.plist")" = 1
+          test "$(/usr/libexec/PlistBuddy -c 'Print :UIDeviceFamily:1' "$app/Info.plist")" = 2
+          test "$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$app/Info.plist")" = 18.0
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist"
+
+    artifacts:
+      - Build/MediaKit-unsigned.ipa
+      - Build/Products/Release-iphoneos/MediaKit.app.dSYM
+
+    publishing:
+      email:
+        recipients:
+          - makisekurisu777@users.noreply.github.com
+        notify:
+          success: true
+          failure: true
