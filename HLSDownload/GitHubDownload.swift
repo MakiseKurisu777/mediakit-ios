@@ -114,7 +114,7 @@ enum Accelerator {
                                register: @escaping ([AssetTask]) -> Void) async throws -> URL {
         let source = sources.first ?? item.url
         var request = URLRequest(url: source)
-        request.timeoutIntervalForRequest = 30
+        request.timeoutInterval = 30
         let task = AssetTask(request: request, destination: destination) { received, expected, speed in
             report(received, expected > 0 ? expected : max(item.size, 1), speed, source.host ?? "")
         }
@@ -143,7 +143,7 @@ enum Accelerator {
 
         for (index, source) in candidates.enumerated() {
             var request = URLRequest(url: source)
-            request.timeoutIntervalForRequest = 30
+            request.timeoutInterval = 30
             let temp = folder.appendingPathComponent("racer-\(index)")
             let task = AssetTask(request: request, destination: temp) { received, _, speed in
                 let leading = box.report(index: index, received: received, speed: speed)
@@ -207,7 +207,7 @@ enum Accelerator {
             let end = index == count - 1 ? total - 1 : (Int64(index + 1) * base - 1)
             let source = sources[index % max(sources.count, 1)]
             var request = URLRequest(url: source)
-            request.timeoutIntervalForRequest = 30
+            request.timeoutInterval = 30
             request.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
             let temp = folder.appendingPathComponent(String(format: "seg-%02d", index))
             segments.append(temp)
