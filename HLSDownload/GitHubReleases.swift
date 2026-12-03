@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 
 // MARK: - 链接解析
 
@@ -9,6 +10,7 @@ struct GitHubLink: Equatable, Sendable {
     let tag: String?
 
     var title: String { "\(owner)/\(repo)" }
+    var webURL: URL? { URL(string: "https://github.com/\(owner)/\(repo)") }
 
     static func parse(_ text: String) -> GitHubLink? {
         var value = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -19,10 +21,10 @@ struct GitHubLink: Equatable, Sendable {
             if let end = value.firstIndex(where: { $0.isWhitespace }) {
                 value = String(value[..<end])
             }
-        } else if !value.contains(" ") {
-            value = "https://" + value
-        } else {
+        } else if value.contains(" ") || value.contains("\n") {
             return nil
+        } else {
+            value = "https://" + value
         }
         guard let url = URL(string: value),
               let host = url.host?.lowercased(),
@@ -45,26 +47,11 @@ struct GitHubLink: Equatable, Sendable {
 
 // MARK: - 模型
 
-struct GHAsset: Identifiable, Decodable, Hashable, Sendable {
+struct GHAsset: Decodable, Hashable, Sendable {
     let name: String
     let size: Int64
     let browserDownloadURL: URL
     let digest: String?
-
-    var id: String { name }
-    var sizeText: String { ByteCountFormatter.string(fromByteCount: size, countStyle: .file) }
-
-    var symbol: String {
-        let ext = (name as NSString).pathExtension.lowercased()
-        switch ext {
-        case "ipa", "apk", "dmg", "pkg", "zip", "tar", "gz", "7z", "rar", "xz", "bz2": return "shippingbox"
-        case "dylib", "deb", "framework": return "puzzlepiece.extension"
-        case "json", "txt", "md", "yml", "yaml", "plist": return "doc.text"
-        case "png", "jpg", "jpeg", "heic", "webp": return "photo"
-        case "mp4", "mov", "mkv": return "film"
-        default: return "doc"
-        }
-    }
 
     enum CodingKeys: String, CodingKey {
         case name, size, digest
@@ -80,11 +67,6 @@ struct GHRelease: Decodable, Identifiable, Hashable, Sendable {
     let prerelease: Bool?
     let assets: [GHAsset]
 
-    var displayName: String {
-        let trimmed = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? tagName : trimmed
-    }
-
     var dateText: String? {
         guard let publishedAt, publishedAt.count >= 10 else { return nil }
         return String(publishedAt.prefix(10))
@@ -97,66 +79,183 @@ struct GHRelease: Decodable, Identifiable, Hashable, Sendable {
     }
 }
 
+struct GHRepo: Decodable, Sendable {
+    let fullName: String
+    let description: String?
+    let stargazersCount: Int
+    let language: String?
+    let pushedAt: String?
+    let defaultBranch: String
+    let htmlURL: URL
+
+    var dateText: String? {
+        guard let pushedAt, pushedAt.count >= 10 else { return nil }
+        return String(pushedAt.prefix(10))
+    }
+
+    var starText: String {
+        if stargazersCount >= 1000 {
+            return String(format: "%.1fk", Double(stargazersCount) / 1000)
+        }
+        return "\(stargazersCount)"
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case description, language
+        case fullName = "full_name"
+        case stargazersCount = "stargazers_count"
+        case pushedAt = "pushed_at"
+        case defaultBranch = "default_branch"
+        case htmlURL = "html_url"
+    }
+}
+
+struct GHTag: Decodable, Sendable {
+    let name: String
+}
+
+/// 可下载项，统一 Release 资产和源码包。
+struct DownloadItem: Identifiable, Hashable, Sendable {
+    let name: String
+    let size: Int64
+    let url: URL
+    let digest: String?
+    let isSource: Bool
+
+    var id: String { name }
+    var sizeText: String { ByteCountFormatter.string(fromByteCount: size, countStyle: .file) }
+
+    var symbol: String {
+        if isSource { return "chevron.left.forwardslash.chevron.right" }
+        let ext = (name as NSString).pathExtension.lowercased()
+        switch ext {
+        case "ipa", "tipa", "apk", "dmg", "pkg", "zip", "tar", "gz", "7z", "rar", "xz", "bz2": return "shippingbox"
+        case "dylib", "deb", "framework": return "puzzlepiece.extension"
+        case "json", "txt", "md", "yml", "yaml", "plist": return "doc.text"
+        case "png", "jpg", "jpeg", "heic", "webp": return "photo"
+        case "mp4", "mov", "mkv": return "film"
+        default: return "doc"
+        }
+    }
+
+    var isIPA: Bool {
+        let ext = (name as NSString).pathExtension.lowercased()
+        return ext == "ipa" || ext == "tipa"
+    }
+
+    init(asset: GHAsset) {
+        name = asset.name
+        size = asset.size
+        url = asset.browserDownloadURL
+        digest = asset.digest
+        isSource = false
+    }
+
+    init(source name: String, url: URL) {
+        self.name = name
+        self.size = 0
+        self.url = url
+        self.digest = nil
+        self.isSource = true
+    }
+}
+
+/// 一个版本（Release 或 Tag）。
+struct GHVersion: Identifiable, Hashable, Sendable {
+    let tag: String
+    let title: String?
+    let date: String?
+    let prerelease: Bool
+    let assets: [DownloadItem]
+
+    var id: String { tag }
+
+    var displayName: String {
+        let trimmed = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? tag : trimmed
+    }
+}
+
 enum GitHubError: LocalizedError {
     case invalidLink
     case notFound
     case rateLimited
-    case noAssets
+    case empty
     case badResponse(Int)
     case network(String)
 
     var errorDescription: String? {
         switch self {
         case .invalidLink: "只支持 github.com 的仓库或 Releases 链接。"
-        case .notFound: "没有找到这个 Release。可以确认标签名，或改成仓库地址取最新版本。"
+        case .notFound: "找不到这个仓库，检查一下用户名和项目名。"
         case .rateLimited: "GitHub 接口请求太频繁，等几分钟再试。"
-        case .noAssets: "这个 Release 没有可下载的文件。"
+        case .empty: "这个仓库没有 Release，也没有可下载的标签。"
         case .badResponse(let code): "GitHub 返回 \(code)。"
         case .network(let message): "网络连接失败：\(message)"
         }
     }
 }
 
-// MARK: - 接口与镜像
+// MARK: - 接口
 
 enum GitHubService {
-    // 前缀代理：https://<节点>/<原始 GitHub 地址>。节点寿命短，探测失败自动跳过。
-    static let apiMirrors = ["https://gh-proxy.com"]
+    // 前缀代理：https://<节点>/<原始 GitHub 地址>。节点会失效，探测不通过就跳过。
+    static let apiMirrors = ["https://gh-proxy.com", "https://ghfile.geekertao.top"]
     static let downloadMirrors = [
+        "https://ghfile.geekertao.top",
         "https://gh-proxy.com",
         "https://github.tbap.top",
-        "https://ghfile.geekertao.top",
         "https://ghfast.top",
     ]
 
-    private static let session: URLSession = {
+    static let session: URLSession = {
         let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 12
+        config.timeoutIntervalForRequest = 20
         config.waitsForConnectivity = false
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.httpMaximumConnectionsPerHost = 12
         return URLSession(configuration: config)
     }()
 
-    static func release(for link: GitHubLink) async throws -> GHRelease {
-        let suffix = link.tag.map { "/releases/tags/\($0)" } ?? "/releases/latest"
-        let path = "/repos/\(link.owner)/\(link.repo)\(suffix)"
-        let urls = ["https://api.github.com" + path]
-            + apiMirrors.map { $0 + "https://api.github.com" + path }
-        return try await firstSuccess(urls: urls)
+    private static let probeSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForResource = 8
+        return URLSession(configuration: config)
+    }()
+
+    static func repo(_ link: GitHubLink) async throws -> GHRepo {
+        let path = "/repos/\(link.owner)/\(link.repo)"
+        return try await first(urls: bases(path)) { try JSONDecoder().decode(GHRepo.self, from: $0) }
     }
 
-    private static func firstSuccess(urls: [String]) async throws -> GHRelease {
+    static func releases(_ link: GitHubLink) async throws -> [GHRelease] {
+        let path = "/repos/\(link.owner)/\(link.repo)/releases?per_page=30"
+        return try await first(urls: bases(path)) { try JSONDecoder().decode([GHRelease].self, from: $0) }
+    }
+
+    static func tags(_ link: GitHubLink) async throws -> [GHTag] {
+        let path = "/repos/\(link.owner)/\(link.repo)/tags?per_page=50"
+        return try await first(urls: bases(path)) { try JSONDecoder().decode([GHTag].self, from: $0) }
+    }
+
+    private static func bases(_ path: String) -> [String] {
+        ["https://api.github.com" + path]
+            + apiMirrors.map { $0 + "https://api.github.com" + path }
+    }
+
+    private static func first<T>(urls: [String], decode: @escaping (Data) throws -> T) async throws -> T {
         var lastError: Error?
-        return try await withThrowingTaskGroup(of: GHRelease.self) { group in
+        return try await withThrowingTaskGroup(of: T.self) { group in
             for string in urls {
                 guard let url = URL(string: string) else { continue }
-                group.addTask { try await fetch(url) }
+                group.addTask { try await fetch(url, decode: decode) }
             }
             while true {
                 do {
-                    guard let release = try await group.next() else { break }
+                    guard let value = try await group.next() else { break }
                     group.cancelAll()
-                    return release
+                    return value
                 } catch {
                     lastError = error
                 }
@@ -166,7 +265,7 @@ enum GitHubService {
         }
     }
 
-    private static func fetch(_ url: URL) async throws -> GHRelease {
+    private static func fetch<T>(_ url: URL, decode: (Data) throws -> T) async throws -> T {
         var request = URLRequest(url: url)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("MediaKit", forHTTPHeaderField: "User-Agent")
@@ -180,9 +279,7 @@ enum GitHubService {
         guard let http = response as? HTTPURLResponse else { throw GitHubError.network("无效响应") }
         switch http.statusCode {
         case 200:
-            let release = try JSONDecoder().decode(GHRelease.self, from: data)
-            guard !release.assets.isEmpty else { throw GitHubError.noAssets }
-            return release
+            return try decode(data)
         case 403, 429:
             throw GitHubError.rateLimited
         case 404:
@@ -192,123 +289,43 @@ enum GitHubService {
         }
     }
 
-    /// 同时探测所有镜像，用最先响应且支持分段的那一个。
-    static func fastestSource(for asset: GHAsset) async -> URL {
-        let direct = asset.browserDownloadURL
+    /// 按持续吞吐排序下载源：每个源拉 1 MB 测真实速度，而不是只看首字节。
+    static func rankedSources(for item: DownloadItem) async -> [URL] {
+        let direct = item.url
         var candidates = [direct]
         for mirror in downloadMirrors {
             if let url = URL(string: mirror + "/" + direct.absoluteString) {
                 candidates.append(url)
             }
         }
-        return await withTaskGroup(of: URL?.self) { group in
+        var measured: [(URL, Double)] = []
+        await withTaskGroup(of: (URL, Double)?.self) { group in
             for candidate in candidates {
-                group.addTask { await probe(candidate) }
+                group.addTask { await measure(candidate) }
             }
             for await result in group {
-                if let result {
-                    group.cancelAll()
-                    return result
-                }
+                if let result { measured.append(result) }
             }
-            group.cancelAll()
-            return direct
         }
+        measured.sort { $0.1 > $1.1 }
+        let ranked = measured.map(\.0)
+        return ranked.isEmpty ? [direct] : ranked
     }
 
-    private static func probe(_ url: URL) async -> URL? {
+    private static func measure(_ url: URL) async -> (URL, Double)? {
         var request = URLRequest(url: url)
         request.timeoutInterval = 6
-        request.setValue("bytes=0-32767", forHTTPHeaderField: "Range")
+        request.setValue("bytes=0-1048575", forHTTPHeaderField: "Range")
+        let start = Date()
         do {
-            let (_, response) = try await session.data(for: request)
+            let (data, response) = try await probeSession.data(for: request)
             guard let http = response as? HTTPURLResponse,
-                  (200...299).contains(http.statusCode) else { return nil }
-            return url
+                  (200...299).contains(http.statusCode), !data.isEmpty else { return nil }
+            let elapsed = max(Date().timeIntervalSince(start), 0.05)
+            return (url, Double(data.count) / elapsed)
         } catch {
             return nil
         }
-    }
-}
-
-// MARK: - 下载
-
-/// 单个文件下载，回调进度，支持取消。
-final class AssetTask: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-    private var session: URLSession!
-    private var continuation: CheckedContinuation<URL, Error>?
-    private var downloadTask: URLSessionDownloadTask?
-    private let destination: URL
-    private let onProgress: @Sendable (Int64, Int64, Double) -> Void
-    private var lastBytes: Int64 = 0
-    private var lastStamp = Date()
-    private var finished = false
-
-    init(destination: URL, onProgress: @escaping @Sendable (Int64, Int64, Double) -> Void) {
-        self.destination = destination
-        self.onProgress = onProgress
-        super.init()
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 30
-        config.timeoutIntervalForResource = 3600
-        config.waitsForConnectivity = true
-        session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
-    }
-
-    func start(_ url: URL) async throws -> URL {
-        try await withCheckedThrowingContinuation { continuation in
-            self.continuation = continuation
-            let task = session.downloadTask(with: url)
-            downloadTask = task
-            task.resume()
-        }
-    }
-
-    func cancel() {
-        downloadTask?.cancel()
-        finish(.failure(CancellationError()))
-    }
-
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
-                    didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
-                    totalBytesExpectedToWrite: Int64) {
-        let now = Date()
-        let elapsed = now.timeIntervalSince(lastStamp)
-        guard elapsed >= 0.35 else { return }
-        let speed = Double(totalBytesWritten - lastBytes) / elapsed
-        lastBytes = totalBytesWritten
-        lastStamp = now
-        onProgress(totalBytesWritten, totalBytesExpectedToWrite, speed)
-    }
-
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
-                    didFinishDownloadingTo location: URL) {
-        do {
-            let folder = destination.deletingLastPathComponent()
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            if FileManager.default.fileExists(atPath: destination.path) {
-                try FileManager.default.removeItem(at: destination)
-            }
-            try FileManager.default.moveItem(at: location, to: destination)
-            finish(.success(destination))
-        } catch {
-            finish(.failure(error))
-        }
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if let error { finish(.failure(error)) }
-    }
-
-    private func finish(_ result: Result<URL, Error>) {
-        guard !finished else { return }
-        finished = true
-        session.invalidateAndCancel()
-        switch result {
-        case .success(let url): continuation?.resume(returning: url)
-        case .failure(let error): continuation?.resume(throwing: error)
-        }
-        continuation = nil
     }
 }
 
@@ -331,9 +348,10 @@ final class GitHubModel {
         }
 
         let id = UUID()
-        let asset: GHAsset
+        let item: DownloadItem
         var state: State = .waiting
         var source: String?
+        var mode: String?
 
         var active: Bool {
             switch state {
@@ -345,20 +363,33 @@ final class GitHubModel {
 
     var input = ""
     private(set) var link: GitHubLink?
-    private(set) var release: GHRelease?
+    private(set) var repo: GHRepo?
+    private(set) var versions: [GHVersion] = []
+    private(set) var selectedTag: String?
+    private(set) var items: [DownloadItem] = []
     private(set) var resolving = false
     private(set) var jobs: [Job] = []
     private(set) var notice: Notice?
-    private var resolvingTask: Task<Void, Never>?
-    @ObservationIgnored private var runners: [UUID: AssetTask] = [:]
+    private(set) var copied = false
+    private var resolveTask: Task<Void, Never>?
+    @ObservationIgnored private var runners: [UUID: [AssetTask]] = [:]
 
     static var root: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("GitHub", isDirectory: true)
     }
 
-    func job(for asset: GHAsset) -> Job? {
-        jobs.first { $0.asset == asset }
+    var selectedVersion: GHVersion? {
+        guard let selectedTag else { return nil }
+        return versions.first { $0.tag == selectedTag }
+    }
+
+    func job(for item: DownloadItem) -> Job? {
+        jobs.first { $0.item == item }
+    }
+
+    func report(_ text: String, error: Bool = true) {
+        notice = Notice(text: text, error: error)
     }
 
     func paste(_ values: [String]) {
@@ -374,15 +405,27 @@ final class GitHubModel {
             return
         }
         link = parsed
-        release = nil
+        repo = nil
+        versions = []
+        items = []
+        selectedTag = nil
         notice = nil
         resolving = true
-        resolvingTask = Task { [weak self] in
+        resolveTask = Task { [weak self] in
             defer { self?.resolving = false }
             do {
-                let release = try await GitHubService.release(for: parsed)
+                async let info = GitHubService.repo(parsed)
+                async let list = GitHubService.releases(parsed)
+                let (repository, releases) = try await (info, list)
                 try Task.checkCancellation()
-                self?.release = release
+                self?.repo = repository
+                if releases.isEmpty {
+                    let tags = try await GitHubService.tags(parsed)
+                    try Task.checkCancellation()
+                    self?.applyTags(tags, link: parsed, repo: repository)
+                } else {
+                    self?.applyReleases(releases, link: parsed)
+                }
             } catch is CancellationError {
                 return
             } catch {
@@ -392,74 +435,124 @@ final class GitHubModel {
     }
 
     func cancelResolve() {
-        resolvingTask?.cancel()
+        resolveTask?.cancel()
         resolving = false
     }
 
-    func download(_ asset: GHAsset) {
-        guard let link, let release else { return }
-        if let existing = job(for: asset), existing.active { return }
-        jobs.removeAll { $0.asset == asset }
-        let job = Job(asset: asset)
-        jobs.append(job)
-        let id = job.id
-        let destination = Self.destination(for: asset, link: link, tag: release.tagName)
+    private func applyReleases(_ releases: [GHRelease], link: GitHubLink) {
+        versions = releases.map { release in
+            GHVersion(
+                tag: release.tagName,
+                title: release.name,
+                date: release.dateText,
+                prerelease: release.prerelease == true,
+                assets: release.assets.map(DownloadItem.init(asset:))
+            )
+        }
+        let wanted = link.tag.flatMap { tag in versions.first { $0.tag == tag }?.tag }
+        select(wanted ?? versions.first?.tag)
+    }
+
+    private func applyTags(_ tags: [GHTag], link: GitHubLink, repo: GHRepo) {
+        guard !tags.isEmpty else {
+            let name = "\(link.repo)-\(repo.defaultBranch).zip"
+            let url = URL(string: "https://github.com/\(link.owner)/\(link.repo)/archive/refs/heads/\(repo.defaultBranch).zip")!
+            versions = [GHVersion(tag: repo.defaultBranch, title: "默认分支源码", date: nil,
+                                  prerelease: false, assets: [DownloadItem(source: name, url: url)])]
+            selectedTag = repo.defaultBranch
+            items = versions[0].assets
+            notice = Notice(text: "这个仓库没有 Release，已回退到默认分支源码包。")
+            return
+        }
+        versions = tags.map { tag in
+            let encoded = tag.name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? tag.name
+            let url = URL(string: "https://github.com/\(link.owner)/\(link.repo)/archive/refs/tags/\(encoded).zip")!
+            return GHVersion(tag: tag.name, title: nil, date: nil, prerelease: false,
+                             assets: [DownloadItem(source: "\(link.repo)-\(tag.name).zip", url: url)])
+        }
+        selectedTag = versions.first?.tag
+        items = versions.first?.assets ?? []
+        notice = Notice(text: "这个仓库没有 Release，下面是可以下载的标签源码包。")
+    }
+
+    func select(_ tag: String?) {
+        selectedTag = tag
+        items = selectedVersion?.assets ?? []
+    }
+
+    func copySummary() {
+        guard let link, let repo else { return }
+        var lines = [link.title]
+        if let description = repo.description, !description.isEmpty { lines.append(description) }
+        lines.append("Star \(repo.starText)")
+        if let language = repo.language { lines.append("语言：\(language)") }
+        lines.append(link.webURL?.absoluteString ?? "")
+        UIPasteboard.general.string = lines.joined(separator: "\n")
+        copied = true
         Task { [weak self] in
-            guard let self else { return }
-            let source = await GitHubService.fastestSource(for: asset)
-            guard self.jobs.contains(where: { $0.id == id }) else { return }
-            self.update(id) {
-                $0.source = source.host
-                $0.state = .running(0, 0, asset.size, 0)
-            }
-            let task = AssetTask(destination: destination) { received, total, speed in
-                Task { @MainActor [weak self] in
-                    self?.update(id) { job in
-                        guard case .running = job.state else { return }
-                        let size = total > 0 ? total : asset.size
-                        job.state = .running(Double(received) / Double(max(size, 1)), received, size, Int64(speed))
-                    }
-                }
-            }
-            self.runners[id] = task
-            do {
-                let url = try await task.start(source)
-                self.update(id) { $0.state = .done(url) }
-            } catch is CancellationError {
-                self.update(id) { $0.state = .failed("已取消") }
-            } catch {
-                // 首选节点中断时换直连再试一次
-                if source != asset.browserDownloadURL {
-                    self.update(id) { $0.source = asset.browserDownloadURL.host }
-                    do {
-                        let retry = AssetTask(destination: destination) { received, total, speed in
-                            Task { @MainActor [weak self] in
-                                self?.update(id) { job in
-                                    guard case .running = job.state else { return }
-                                    let size = total > 0 ? total : asset.size
-                                    job.state = .running(Double(received) / Double(max(size, 1)), received, size, Int64(speed))
-                                }
-                            }
-                        }
-                        self.runners[id] = retry
-                        let url = try await retry.start(asset.browserDownloadURL)
-                        self.update(id) { $0.state = .done(url) }
-                        self.runners[id] = nil
-                        return
-                    } catch {
-                        self.runners[id] = nil
-                        self.update(id) { $0.state = .failed(error.localizedDescription) }
-                        return
-                    }
-                }
-                self.update(id) { $0.state = .failed(error.localizedDescription) }
-            }
-            self.runners[id] = nil
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            self?.copied = false
         }
     }
 
+    // MARK: 下载
+
+    func download(_ item: DownloadItem) {
+        guard let link, let tag = selectedTag else { return }
+        if let existing = job(for: item), existing.active { return }
+        jobs.removeAll { $0.item == item }
+        let job = Job(item: item)
+        jobs.append(job)
+        let id = job.id
+        let destination = Self.destination(for: item, link: link, tag: tag)
+        let mode = Self.modeName(size: item.size)
+
+        Task { [weak self] in
+            guard let self else { return }
+            let sources = await GitHubService.rankedSources(for: item)
+            guard self.jobs.contains(where: { $0.id == id }) else { return }
+            let total = max(item.size, 1)
+            self.update(id) {
+                $0.source = sources.first?.host
+                $0.mode = mode
+                $0.state = .running(0, 0, total, 0)
+            }
+            let report: @Sendable (Int64, Int64, Double, String) -> Void = { received, expected, speed, host in
+                Task { @MainActor [weak self] in
+                    self?.update(id) { job in
+                        guard case .running = job.state else { return }
+                        let size = expected > 0 ? expected : total
+                        job.state = .running(Double(received) / Double(max(size, 1)), received, size, Int64(speed))
+                        if !host.isEmpty { job.source = host }
+                    }
+                }
+            }
+            do {
+                let url = try await Accelerator.run(
+                    item: item,
+                    sources: sources,
+                    destination: destination,
+                    report: report,
+                    register: { tasks in
+                        Task { @MainActor [weak self] in self?.runners[id] = tasks }
+                    }
+                )
+                self.update(id) { $0.state = .done(url) }
+                self.runners[id] = nil
+            } catch is CancellationError {
+                self.update(id) { $0.state = .failed("已取消") }
+            } catch {
+                self.update(id) { $0.state = .failed(error.localizedDescription) }
+            }
+        }
+    }
+
+    static func modeName(size: Int64) -> String {
+        size >= 150 * 1024 * 1024 ? "分块多源" : "多源竞速"
+    }
+
     func cancel(_ id: UUID) {
-        runners[id]?.cancel()
+        runners[id]?.forEach { $0.cancel() }
         runners[id] = nil
         update(id) { $0.state = .failed("已取消") }
     }
@@ -473,10 +566,10 @@ final class GitHubModel {
         change(&jobs[index])
     }
 
-    private static func destination(for asset: GHAsset, link: GitHubLink, tag: String) -> URL {
+    private static func destination(for item: DownloadItem, link: GitHubLink, tag: String) -> URL {
         root
             .appendingPathComponent("\(link.owner)-\(link.repo)", isDirectory: true)
             .appendingPathComponent(tag, isDirectory: true)
-            .appendingPathComponent(asset.name)
+            .appendingPathComponent(item.name)
     }
 }

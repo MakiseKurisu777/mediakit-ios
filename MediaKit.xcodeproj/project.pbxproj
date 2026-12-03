@@ -8,8 +8,10 @@
         200000000000000000000033 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadList.swift; sourceTree = "<group>"; };
         F00000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitHubReleases.swift; sourceTree = "<group>"; };
         F00000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitHubHome.swift; sourceTree = "<group>"; };
+        F00000000000000000000005 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitHubDownload.swift; sourceTree = "<group>"; };
         F00000000000000000000003 = {isa = PBXBuildFile; fileRef = F00000000000000000000001; };
         F00000000000000000000004 = {isa = PBXBuildFile; fileRef = F00000000000000000000002; };
+        F00000000000000000000006 = {isa = PBXBuildFile; fileRef = F00000000000000000000005; };
         A00000000000000000000001 = {isa = PBXBuildFile; fileRef = A00000000000000000000002; };
         A00000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/MediaKitUITests.swift; sourceTree = SOURCE_ROOT; };
         A00000000000000000000003 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MediaKitUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -200,6 +202,7 @@
                 200000000000000000000035,
                 F00000000000000000000001,
                 F00000000000000000000002,
+                F00000000000000000000005,
             );
             path = HLSDownload;
             sourceTree = "<group>";
@@ -251,6 +254,7 @@
                 100000000000000000000035,
                 F00000000000000000000003,
                 F00000000000000000000004,
+                F00000000000000000000006,
             );
             runOnlyForDeploymentPostprocessing = 0;
         };
