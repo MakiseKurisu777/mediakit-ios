@@ -11,11 +11,13 @@
         F00000000000000000000005 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitHubDownload.swift; sourceTree = "<group>"; };
         F00000000000000000000007 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitHubFavorites.swift; sourceTree = "<group>"; };
         F00000000000000000000009 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinkBookmark.swift; sourceTree = "<group>"; };
+        F0000000000000000000000B = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitHubMirrors.swift; sourceTree = "<group>"; };
         F00000000000000000000003 = {isa = PBXBuildFile; fileRef = F00000000000000000000001; };
         F00000000000000000000004 = {isa = PBXBuildFile; fileRef = F00000000000000000000002; };
         F00000000000000000000006 = {isa = PBXBuildFile; fileRef = F00000000000000000000005; };
         F00000000000000000000008 = {isa = PBXBuildFile; fileRef = F00000000000000000000007; };
         F0000000000000000000000A = {isa = PBXBuildFile; fileRef = F00000000000000000000009; };
+        F0000000000000000000000C = {isa = PBXBuildFile; fileRef = F0000000000000000000000B; };
         A00000000000000000000001 = {isa = PBXBuildFile; fileRef = A00000000000000000000002; };
         A00000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/MediaKitUITests.swift; sourceTree = SOURCE_ROOT; };
         A00000000000000000000003 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MediaKitUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -209,6 +211,7 @@
                 F00000000000000000000005,
                 F00000000000000000000007,
                 F00000000000000000000009,
+                F0000000000000000000000B,
             );
             path = HLSDownload;
             sourceTree = "<group>";
@@ -263,6 +266,7 @@
                 F00000000000000000000006,
                 F00000000000000000000008,
                 F0000000000000000000000A,
+                F0000000000000000000000C,
             );
             runOnlyForDeploymentPostprocessing = 0;
         };
