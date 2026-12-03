@@ -4,8 +4,13 @@ import UIKit
 struct GitHubHome: View {
     let openSettings: (() -> Void)?
     @State private var model = GitHubModel()
+    @State private var favorites = FavoritesStore.shared
     @State private var install: GitHubModel.Job?
     @State private var share: ShareItem?
+    @State private var showFavorites = false
+    @State private var showReadme = false
+    @State private var naming = false
+    @State private var newName = ""
     @FocusState private var linkFocused: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -42,22 +47,67 @@ struct GitHubHome: View {
             if let openSettings {
                 ToolbarItem(placement: .topBarLeading) { AppSettingsButton(action: openSettings) }
             }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showFavorites = true
+                } label: {
+                    Label("收藏", systemImage: favorites.items.isEmpty ? "bookmark" : "bookmark.fill")
+                }
+                .accessibilityLabel("收藏的项目")
+            }
         }
         .sheet(item: $share) { item in
             ShareSheet(url: item.url)
+        }
+        .sheet(isPresented: $showFavorites) {
+            FavoritesSheet(store: favorites) { item in
+                showFavorites = false
+                open(item)
+            }
+        }
+        .sheet(isPresented: $showReadme) {
+            ReadmeSheet(model: model,
+                        title: model.link?.title ?? "",
+                        summary: model.repo?.description)
+        }
+        .alert("收藏项目", isPresented: $naming) {
+            TextField("名称", text: $newName)
+            Button("收藏") { commitFavorite() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("默认用项目名，可以改成你熟悉的名字。")
         }
         .confirmationDialog("安装 \(install?.item.name ?? "")", isPresented: installBinding, titleVisibility: .visible) {
             if let job = install {
                 Button("用全能签打开") { openSigner(job.item.url) }
                 Button("用其它 App 打开") {
-                    if let local = localURL(job) { share = ShareItem(url: local) }
+                    if let local = localURL(job) {
+                        if !OpenInPresenter.shared.present(local) {
+                            share = ShareItem(url: local)
+                        }
+                    }
                 }
                 Button("复制下载链接") { UIPasteboard.general.url = job.item.url }
             }
             Button("取消", role: .cancel) { install = nil }
         } message: {
-            Text("全能签会重新接一次下载；用其它 App 打开会直接使用已下载的文件。")
+            Text("全能签会重新接一次下载。用其它 App 打开走系统的「用其他应用打开」列表，直接使用已下载的文件。")
         }
+        .task { await favorites.refresh() }
+    }
+
+    // MARK: 动作
+
+    private func open(_ item: FavoriteRepo) {
+        favorites.markSeen(item)
+        model.input = "https://github.com/\(item.owner)/\(item.repo)"
+        linkFocused = false
+        model.resolve()
+    }
+
+    private func commitFavorite() {
+        guard let link = model.link else { return }
+        favorites.add(owner: link.owner, repo: link.repo, name: newName, tag: model.selectedTag)
     }
 
     private var installBinding: Binding<Bool> {
@@ -99,22 +149,25 @@ struct GitHubHome: View {
                 .background(Palette.field, in: RoundedRectangle(cornerRadius: 13))
                 .accessibilityLabel("GitHub 仓库或 Releases 链接")
 
-            HStack(spacing: 9) {
-                if model.resolving {
+            if model.resolving {
+                HStack(spacing: 9) {
                     ProgressView()
                     Text("正在解析…").font(.subheadline.weight(.medium))
                     Spacer()
                     Button("取消") { model.cancelResolve() }
                         .buttonStyle(QuietButton())
-                } else {
+                        .frame(width: 96)
+                }
+            } else {
+                HStack(spacing: 10) {
                     PasteButton(payloadType: String.self) {
                         linkFocused = false
                         model.paste($0)
                     }
-                    .font(.subheadline.weight(.semibold))
-                    .buttonBorderShape(.roundedRectangle(radius: 11))
+                    .buttonBorderShape(.roundedRectangle(radius: 13))
                     .controlSize(.large)
                     .tint(Palette.accent)
+                    .frame(width: 96, height: 48)
                     Button {
                         linkFocused = false
                         model.resolve()
@@ -134,7 +187,8 @@ struct GitHubHome: View {
     // MARK: 仓库
 
     private func repoCard(_ repo: GHRepo, link: GitHubLink) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let saved = favorites.contains(owner: link.owner, repo: link.repo)
+        return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: "shippingbox.fill")
                     .font(.system(size: 22, weight: .semibold))
@@ -160,21 +214,44 @@ struct GitHubHome: View {
                 if let language = repo.language { meta("circle.fill", language) }
                 if let date = repo.dateText { meta("clock", date) }
                 Spacer(minLength: 0)
-                Button {
+            }
+
+            HStack(spacing: 8) {
+                pill(model.copied ? "已复制" : "复制简介",
+                     symbol: model.copied ? "checkmark" : "doc.on.doc") {
                     model.copySummary()
-                } label: {
-                    Label(model.copied ? "已复制" : "复制简介",
-                          systemImage: model.copied ? "checkmark" : "doc.on.doc")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Palette.accent)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Palette.soft, in: Capsule())
                 }
-                .buttonStyle(.plain)
+                pill("打开简介", symbol: "text.alignleft") {
+                    model.loadReadme()
+                    showReadme = true
+                }
+                pill(saved ? "已收藏" : "收藏",
+                     symbol: saved ? "star.fill" : "star") {
+                    if saved, let item = favorites.items.first(where: {
+                        $0.owner == link.owner && $0.repo == link.repo
+                    }) {
+                        favorites.remove(item)
+                    } else {
+                        newName = repo.fullName
+                        naming = true
+                    }
+                }
+                Spacer(minLength: 0)
             }
         }
         .modifier(Card())
+    }
+
+    private func pill(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Palette.accent)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 7)
+                .background(Palette.soft, in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     private func meta(_ symbol: String, _ text: String) -> some View {
@@ -473,6 +550,190 @@ struct GitHubHome: View {
     }
 }
 
+// MARK: - 收藏
+
+struct FavoritesSheet: View {
+    let store: FavoritesStore
+    let onOpen: (FavoriteRepo) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var renaming: FavoriteRepo?
+    @State private var draftName = ""
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if store.items.isEmpty {
+                    ContentUnavailableView("还没有收藏",
+                                           systemImage: "bookmark",
+                                           description: Text("解析一个项目后，点「收藏」就能存到这里。"))
+                        .listRowSeparator(.hidden)
+                }
+                ForEach(store.items) { item in
+                    row(item)
+                        .listRowBackground(Color.white)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            Button(role: .destructive) {
+                                store.remove(item)
+                            } label: {
+                                Label("删除", systemImage: "trash")
+                            }
+                        }
+                        .contextMenu {
+                            Button {
+                                draftName = item.name
+                                renaming = item
+                            } label: {
+                                Label("重命名", systemImage: "pencil")
+                            }
+                            Button(role: .destructive) {
+                                store.remove(item)
+                            } label: {
+                                Label("删除", systemImage: "trash")
+                            }
+                        }
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(Color.white)
+            .navigationTitle("收藏")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        Task { await store.refresh(force: true) }
+                    } label: {
+                        if store.checking { ProgressView() } else { Image(systemName: "arrow.clockwise") }
+                    }
+                    .accessibilityLabel("检查最新版本")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .task { await store.refresh() }
+            .alert("重命名", isPresented: Binding(get: { renaming != nil },
+                                                set: { if !$0 { renaming = nil } })) {
+                TextField("名称", text: $draftName)
+                Button("保存") {
+                    if let item = renaming { store.rename(item, to: draftName) }
+                    renaming = nil
+                }
+                Button("取消", role: .cancel) { renaming = nil }
+            }
+        }
+    }
+
+    private func row(_ item: FavoriteRepo) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(item.name)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Palette.ink)
+                        .lineLimit(1)
+                    if item.hasUpdate {
+                        Text("新版本")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Palette.accent, in: Capsule())
+                    }
+                }
+                Text(item.slug)
+                    .font(.caption)
+                    .foregroundStyle(Palette.muted)
+                    .lineLimit(1)
+                Text(item.latestTag.map { "最新 \($0)" } ?? "未检测")
+                    .font(.caption2)
+                    .foregroundStyle(Palette.muted)
+            }
+            Spacer(minLength: 6)
+            Button {
+                onOpen(item)
+            } label: {
+                Text("解析")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 32)
+                    .background(Palette.accent, in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+// MARK: - 简介
+
+struct ReadmeSheet: View {
+    let model: GitHubModel
+    let title: String
+    let summary: String?
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if let summary, !summary.isEmpty {
+                        Text(summary)
+                            .font(.body)
+                            .foregroundStyle(Palette.ink)
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Palette.field, in: RoundedRectangle(cornerRadius: 13))
+                    }
+                    if model.readmeLoading {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("正在读取 README…").font(.subheadline)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.top, 40)
+                    } else if let readme = model.readme {
+                        if readme.isEmpty {
+                            Text("这个项目没有 README，或者暂时读取不到。")
+                                .font(.subheadline)
+                                .foregroundStyle(Palette.muted)
+                        } else {
+                            Text(markdown(readme))
+                                .font(.callout)
+                                .lineSpacing(5)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+                .padding(20)
+                .frame(maxWidth: 720)
+                .frame(maxWidth: .infinity)
+            }
+            .background(Color.white)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func markdown(_ text: String) -> AttributedString {
+        let options = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .full,
+            failurePolicy: .returnPartiallyParsedIfPossible
+        )
+        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+    }
+}
+
+// MARK: - 系统分享
+
 struct ShareItem: Identifiable {
     let id = UUID()
     let url: URL
@@ -486,4 +747,33 @@ struct ShareSheet: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+/// 和「文件」App 的「用其他应用打开」同一套 UTI 匹配规则。
+final class OpenInPresenter: NSObject, UIDocumentInteractionControllerDelegate {
+    static let shared = OpenInPresenter()
+    private var controller: UIDocumentInteractionController?
+
+    @discardableResult
+    func present(_ url: URL) -> Bool {
+        if show(url, uti: "com.apple.itunes.ipa") { return true }
+        if show(url, uti: "public.data") { return true }
+        return false
+    }
+
+    private func show(_ url: URL, uti: String) -> Bool {
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
+              let window = scene.windows.first(where: { $0.isKeyWindow }) ?? scene.windows.first,
+              let root = window.rootViewController else { return false }
+        let controller = UIDocumentInteractionController(url: url)
+        controller.uti = uti
+        controller.name = url.lastPathComponent
+        controller.delegate = self
+        self.controller = controller
+        return controller.presentOpenInMenu(from: root.view.bounds, in: root.view, animated: true)
+    }
+
+    func documentInteractionControllerDidDismissOpenInMenu(_ controller: UIDocumentInteractionController) {
+        self.controller = nil
+    }
 }

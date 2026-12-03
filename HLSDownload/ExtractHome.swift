@@ -364,10 +364,10 @@ struct ExtractHome: View {
                         linkFocused = false
                         model.paste($0)
                     }
-                    .font(.subheadline.weight(.semibold))
-                    .buttonBorderShape(.roundedRectangle(radius: 11))
+                    .buttonBorderShape(.roundedRectangle(radius: 13))
                     .controlSize(.large)
                     .tint(Palette.accent)
+                    .frame(width: 96, height: 48)
                     .disabled(model.busy)
                     Button {
                         linkFocused = false

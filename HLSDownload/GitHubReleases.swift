@@ -239,6 +239,57 @@ enum GitHubService {
         return try await first(urls: bases(path)) { try JSONDecoder().decode([GHTag].self, from: $0) }
     }
 
+    static func latestTag(owner: String, repo: String) async throws -> String {
+        struct Latest: Decodable { let tagName: String
+            enum CodingKeys: String, CodingKey { case tagName = "tag_name" }
+        }
+        let path = "/repos/\(owner)/\(repo)/releases/latest"
+        let latest: Latest = try await first(urls: bases(path)) {
+            try JSONDecoder().decode(Latest.self, from: $0)
+        }
+        return latest.tagName
+    }
+
+    static func readme(_ link: GitHubLink) async throws -> String {
+        let path = "/repos/\(link.owner)/\(link.repo)/readme"
+        var lastError: Error?
+        return try await withThrowingTaskGroup(of: String.self) { group in
+            for string in bases(path) {
+                guard let url = URL(string: string) else { continue }
+                group.addTask { try await fetchText(url) }
+            }
+            while true {
+                do {
+                    guard let value = try await group.next() else { break }
+                    group.cancelAll()
+                    return value
+                } catch {
+                    lastError = error
+                }
+            }
+            throw lastError ?? GitHubError.network("没有可用的接口节点")
+        }
+    }
+
+    private static func fetchText(_ url: URL) async throws -> String {
+        var request = URLRequest(url: url)
+        request.setValue("application/vnd.github.raw", forHTTPHeaderField: "Accept")
+        request.setValue("MediaKit", forHTTPHeaderField: "User-Agent")
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            throw GitHubError.network(error.localizedDescription)
+        }
+        guard let http = response as? HTTPURLResponse else { throw GitHubError.network("无效响应") }
+        guard http.statusCode == 200 else {
+            if http.statusCode == 404 { throw GitHubError.notFound }
+            throw GitHubError.badResponse(http.statusCode)
+        }
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+
     private static func bases(_ path: String) -> [String] {
         ["https://api.github.com" + path]
             + apiMirrors.map { $0 + "https://api.github.com" + path }
@@ -371,6 +422,8 @@ final class GitHubModel {
     private(set) var jobs: [Job] = []
     private(set) var notice: Notice?
     private(set) var copied = false
+    private(set) var readme: String?
+    private(set) var readmeLoading = false
     private var resolveTask: Task<Void, Never>?
     @ObservationIgnored private var runners: [UUID: [AssetTask]] = [:]
 
@@ -478,6 +531,20 @@ final class GitHubModel {
     func select(_ tag: String?) {
         selectedTag = tag
         items = selectedVersion?.assets ?? []
+    }
+
+    func loadReadme() {
+        guard let link, readme == nil, !readmeLoading else { return }
+        readmeLoading = true
+        Task { [weak self] in
+            defer { self?.readmeLoading = false }
+            do {
+                let text = try await GitHubService.readme(link)
+                self?.readme = text
+            } catch {
+                self?.readme = ""
+            }
+        }
     }
 
     func copySummary() {
