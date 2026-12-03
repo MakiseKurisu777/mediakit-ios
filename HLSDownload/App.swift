@@ -20,13 +20,14 @@ private struct ToolBoxView: View {
     let library: DownloadLibrary
 
     private enum Tool: Int, CaseIterable {
-        case downloads, extract, upscale
+        case downloads, extract, upscale, github
 
         var title: LocalizedStringKey {
             switch self {
             case .downloads: "下载"
             case .extract: "提取"
             case .upscale: "超分"
+            case .github: "GitHub"
             }
         }
 
@@ -35,6 +36,7 @@ private struct ToolBoxView: View {
             case .downloads: "arrow.down.to.line"
             case .extract: "photo.on.rectangle"
             case .upscale: "viewfinder"
+            case .github: "shippingbox"
             }
         }
     }
@@ -65,6 +67,9 @@ private struct ToolBoxView: View {
                 Tab(Tool.upscale.title, systemImage: Tool.upscale.symbol, value: .upscale) {
                     upscaler
                 }
+                Tab(Tool.github.title, systemImage: Tool.github.symbol, value: .github) {
+                    github
+                }
             }
             .tabViewStyle(.tabBarOnly)
         }
@@ -84,6 +89,10 @@ private struct ToolBoxView: View {
         NavigationStack { WorkspaceView(openSettings: selected == .upscale ? openSettings : nil) }
     }
 
+    private var github: some View {
+        NavigationStack { GitHubHome(openSettings: selected == .github ? openSettings : nil) }
+    }
+
     // Regular-width native iPad tabs are top-aligned. Keep the bottom placement for tablets.
     private var tabletTabs: some View {
         VStack(spacing: 0) {
@@ -91,6 +100,7 @@ private struct ToolBoxView: View {
                 downloads.modifier(Visibility(isSelected: selected == .downloads))
                 extractor.modifier(Visibility(isSelected: selected == .extract))
                 upscaler.modifier(Visibility(isSelected: selected == .upscale))
+                github.modifier(Visibility(isSelected: selected == .github))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             tabBar
