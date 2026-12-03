@@ -88,25 +88,49 @@ final class AssetTask: NSObject, URLSessionDownloadDelegate, @unchecked Sendable
 enum Accelerator {
     /// 小于 150 MB 多源全量竞速，大于等于则分块多源。
     static let chunkThreshold: Int64 = 150 * 1024 * 1024
-    static let maxRacers = 3
+    static let maxRacers = 2
     static let raceLead: Double = 0.5
 
     static func run(item: DownloadItem, sources: [URL], destination: URL,
                     report: @escaping @Sendable (Int64, Int64, Double, String) -> Void,
                     register: @escaping ([AssetTask]) -> Void) async throws -> URL {
+        let usable = Array(sources.prefix(12))
+        let batches = stride(from: 0, to: usable.count, by: maxRacers).map { index in
+            Array(usable[index..<min(index + maxRacers, usable.count)])
+        }
         var lastError: Error?
-        for round in 0..<2 {
+
+        for (index, batch) in batches.enumerated() {
             do {
-                return try await attempt(item: item, sources: sources, destination: destination,
-                                         report: report, register: register)
+                let url = try await attempt(item: item, sources: batch, destination: destination,
+                                            report: report, register: register)
+                batch.forEach { SourceHealth.shared.recordSuccess($0) }
+                return url
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
                 lastError = error
-                DownloadLog.write("第\(round + 1)轮失败 \(item.name): \(error.localizedDescription) | 源: \(sources.map { $0.host ?? "?" }.joined(separator: ","))")
+                batch.forEach { SourceHealth.shared.recordFailure($0) }
+                DownloadLog.write("第\(index + 1)批失败 \(item.name)：\(error.localizedDescription)")
             }
         }
-        throw lastError ?? GitHubError.network("所有下载源都中断了")
+
+        for source in usable.prefix(6) {
+            do {
+                let url = try await attempt(item: item, sources: [source], destination: destination,
+                                            report: report, register: register)
+                SourceHealth.shared.recordSuccess(source)
+                return url
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastError = error
+                SourceHealth.shared.recordFailure(source)
+                DownloadLog.write("单源失败 \(source.host ?? "?"): \(error.localizedDescription)")
+            }
+        }
+
+        throw lastError ?? GitHubError.network("试过 \(usable.count) 个节点都失败了，稍后重试会自动重新测速")
     }
 
     private static func attempt(item: DownloadItem, sources: [URL], destination: URL,
@@ -175,7 +199,13 @@ enum Accelerator {
 
         return try await withThrowingTaskGroup(of: (Int, URL).self) { group in
             for (index, task) in tasks.enumerated() {
-                group.addTask { (index, try await task.start()) }
+                group.addTask {
+                    if index > 0 {
+                        try? await Task.sleep(nanoseconds: 1_200_000_000)
+                        if Task.isCancelled { throw CancellationError() }
+                    }
+                    return (index, try await task.start())
+                }
             }
             let watcher = Task {
                 while !Task.isCancelled {
