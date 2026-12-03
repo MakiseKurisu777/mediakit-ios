@@ -140,7 +140,7 @@ final class SpeedCache: @unchecked Sendable {
 
     private let lock = NSLock()
     private var entries: [String: (Date, [URL])] = [:]
-    private let lifetime: TimeInterval = 300
+    private let lifetime: TimeInterval = 1800
 
     func read(_ key: String) -> [URL]? {
         lock.lock(); defer { lock.unlock() }
@@ -171,11 +171,11 @@ enum MirrorProbe {
         guard !alive.isEmpty else { return [item.url] }
 
         var ranked: [(URL, Double)]
-        if item.size > 0, item.size < 1_048_576 {
+        if item.size > 0, item.size < 5 * 1024 * 1024 {
             // 小文件没必要测大吞吐，按连通速度排即可
             ranked = alive
         } else {
-            let top = alive.sorted { $0.1 > $1.1 }.prefix(14).map(\.0)
+            let top = alive.sorted { $0.1 > $1.1 }.prefix(8).map(\.0)
             let measured = await stage(top, bytes: speedBytes, timeout: 6, label: "吞吐")
             ranked = measured.sorted { $0.1 > $1.1 }
         }
