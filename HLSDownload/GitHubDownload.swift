@@ -86,14 +86,15 @@ final class AssetTask: NSObject, URLSessionDownloadDelegate, @unchecked Sendable
 // MARK: - 竞速 / 分块
 
 enum Accelerator {
-    /// 小于 150 MB 多源全量竞速，大于等于则分块多源。
-    static let chunkThreshold: Int64 = 150 * 1024 * 1024
-    static let maxRacers = 2
-    static let raceLead: Double = 0.5
+    /// 5 MB 以上切成 8 段并行，小文件直接单源，避免进度回退和多份流量。
+    static let chunkThreshold: Int64 = 5 * 1024 * 1024
+    static let maxRacers = 3
 
     static func run(item: DownloadItem, sources: [URL], destination: URL,
                     report: @escaping @Sendable (Int64, Int64, Double, String) -> Void,
                     register: @escaping ([AssetTask]) -> Void) async throws -> URL {
+        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
         let usable = Array(sources.prefix(12))
         let batches = stride(from: 0, to: usable.count, by: maxRacers).map { index in
             Array(usable[index..<min(index + maxRacers, usable.count)])
@@ -117,8 +118,8 @@ enum Accelerator {
 
         for source in usable.prefix(6) {
             do {
-                let url = try await attempt(item: item, sources: [source], destination: destination,
-                                            report: report, register: register)
+                let url = try await single(item: item, sources: [source], destination: destination,
+                                           report: report, register: register)
                 SourceHealth.shared.recordSuccess(source)
                 return url
             } catch is CancellationError {
@@ -145,8 +146,8 @@ enum Accelerator {
             return try await chunked(item: item, sources: sources, destination: destination,
                                      report: report, register: register)
         }
-        return try await race(item: item, sources: sources, destination: destination,
-                              report: report, register: register)
+        return try await single(item: item, sources: sources, destination: destination,
+                                report: report, register: register)
     }
 
     // MARK: 单源兜底
@@ -154,88 +155,27 @@ enum Accelerator {
     private static func single(item: DownloadItem, sources: [URL], destination: URL,
                                report: @escaping @Sendable (Int64, Int64, Double, String) -> Void,
                                register: @escaping ([AssetTask]) -> Void) async throws -> URL {
-        let source = sources.first ?? item.url
-        var request = URLRequest(url: source)
-        request.timeoutInterval = 30
-        let task = AssetTask(request: request, destination: destination) { received, expected, speed in
-            report(received, expected > 0 ? expected : max(item.size, 1), speed, source.host ?? "")
-        }
-        register([task])
-        DownloadLog.write("单源下载 \(item.name) ← \(source.host ?? "?")")
-        return try await task.start()
-    }
-
-    // MARK: 多源竞速
-
-    private static func race(item: DownloadItem, sources: [URL], destination: URL,
-                             report: @escaping @Sendable (Int64, Int64, Double, String) -> Void,
-                             register: @escaping ([AssetTask]) -> Void) async throws -> URL {
-        let total = item.size
-        let candidates = Array(sources.prefix(maxRacers))
-        guard candidates.count > 1 else {
-            return try await single(item: item, sources: sources, destination: destination,
-                                    report: report, register: register)
-        }
-        let folder = FileManager.default.temporaryDirectory
-            .appendingPathComponent("MK-Race-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-
-        let box = RaceBox(threshold: Int64(Double(total) * raceLead))
-        var tasks: [AssetTask] = []
-
-        for (index, source) in candidates.enumerated() {
+        var lastError: Error?
+        for source in sources.prefix(3) {
             var request = URLRequest(url: source)
             request.timeoutInterval = 30
-            let temp = folder.appendingPathComponent("racer-\(index)")
-            let task = AssetTask(request: request, destination: temp) { received, _, speed in
-                let leading = box.report(index: index, received: received, speed: speed)
-                report(box.best, total, leading ? speed : box.bestSpeed, source.host ?? "")
+            let task = AssetTask(request: request, destination: destination) { received, expected, speed in
+                report(received, expected > 0 ? expected : max(item.size, 1), speed, source.host ?? "")
             }
-            tasks.append(task)
+            register([task])
+            DownloadLog.write("单源下载 \(item.name) ← \(source.host ?? "?")")
+            do {
+                return try await task.start()
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastError = error
+                SourceHealth.shared.recordFailure(source)
+                DownloadLog.write("单源失败 \(source.host ?? "?"): \(error.localizedDescription)")
+            }
         }
-        register(tasks)
-        DownloadLog.write("竞速 \(item.name) \(total) 字节，源: \(candidates.compactMap { $0.host }.joined(separator: ","))")
-
-        return try await withThrowingTaskGroup(of: (Int, URL).self) { group in
-            for (index, task) in tasks.enumerated() {
-                group.addTask {
-                    if index > 0 {
-                        try? await Task.sleep(nanoseconds: 1_200_000_000)
-                        if Task.isCancelled { throw CancellationError() }
-                    }
-                    return (index, try await task.start())
-                }
-            }
-            let watcher = Task {
-                while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 200_000_000)
-                    if let winner = box.winner {
-                        for (index, task) in tasks.enumerated() where index != winner {
-                            task.cancel()
-                        }
-                        return
-                    }
-                }
-            }
-            defer { watcher.cancel() }
-
-            while true {
-                do {
-                    guard let result = try await group.next() else { break }
-                    group.cancelAll()
-                    try? FileManager.default.removeItem(at: destination)
-                    try FileManager.default.moveItem(at: result.1, to: destination)
-                    return destination
-                } catch {
-                    continue
-                }
-            }
-            throw GitHubError.network("所有下载源都中断了")
-        }
+        throw lastError ?? GitHubError.network("这条链接的节点都失败了")
     }
-
-    // MARK: 分块多源
 
     private static func chunked(item: DownloadItem, sources: [URL], destination: URL,
                                 report: @escaping @Sendable (Int64, Int64, Double, String) -> Void,
@@ -311,6 +251,8 @@ enum Accelerator {
 
     private static func merge(segments: [URL], into destination: URL) throws {
         let fm = FileManager.default
+        try? fm.createDirectory(at: destination.deletingLastPathComponent(),
+                                withIntermediateDirectories: true)
         try? fm.removeItem(at: destination)
         guard fm.createFile(atPath: destination.path, contents: nil) else {
             throw GitHubError.network("无法写入目标文件")
@@ -331,43 +273,6 @@ enum Accelerator {
 }
 
 // MARK: - 状态容器
-
-private final class RaceBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var received: [Int: Int64] = [:]
-    private var speeds: [Int: Double] = [:]
-    private var leader: Int?
-    private var claimed = false
-    private let threshold: Int64
-
-    init(threshold: Int64) { self.threshold = threshold }
-
-    func report(index: Int, received bytes: Int64, speed: Double) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        received[index] = bytes
-        speeds[index] = speed
-        if !claimed, bytes >= threshold {
-            claimed = true
-            leader = index
-        }
-        return leader == index
-    }
-
-    var winner: Int? {
-        lock.lock(); defer { lock.unlock() }
-        return leader
-    }
-
-    var best: Int64 {
-        lock.lock(); defer { lock.unlock() }
-        return received.values.max() ?? 0
-    }
-
-    var bestSpeed: Double {
-        lock.lock(); defer { lock.unlock() }
-        return speeds.values.max() ?? 0
-    }
-}
 
 private final class ChunkBox: @unchecked Sendable {
     private let lock = NSLock()
