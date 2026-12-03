@@ -6,7 +6,7 @@ on:
       runner:
         description: macOS build environment
         type: choice
-        default: macos-26
+        default: macos-15
         options:
           - xcode-27
           - macos-26
