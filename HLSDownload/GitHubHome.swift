@@ -442,7 +442,7 @@ struct GitHubHome: View {
                 }
             }
         case .failed:
-            Button("重试") { model.download(item) }
+            Button("重试") { model.download(item, force: true) }
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Palette.accent)
                 .padding(.horizontal, 14)
@@ -452,6 +452,7 @@ struct GitHubHome: View {
     }
 
     private func subtitle(_ item: DownloadItem, job: GitHubModel.Job?) -> String {
+        if case .waiting = job?.state { return "正在测速全部节点…" }
         switch job?.state {
         case .running(_, _, _, _):
             return [item.sizeText, job?.mode, job?.source].compactMap { $0 }.joined(separator: " · ")
