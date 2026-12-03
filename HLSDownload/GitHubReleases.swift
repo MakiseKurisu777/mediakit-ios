@@ -250,7 +250,7 @@ enum GitHubService {
         return latest.tagName
     }
 
-    static func readme(_ link: GitHubLink) async throws -> String {
+    static func readmeHTML(_ link: GitHubLink) async throws -> String {
         let path = "/repos/\(link.owner)/\(link.repo)/readme"
         var lastError: Error?
         return try await withThrowingTaskGroup(of: String.self) { group in
@@ -273,7 +273,7 @@ enum GitHubService {
 
     private static func fetchText(_ url: URL) async throws -> String {
         var request = URLRequest(url: url)
-        request.setValue("application/vnd.github.raw", forHTTPHeaderField: "Accept")
+        request.setValue("application/vnd.github.html", forHTTPHeaderField: "Accept")
         request.setValue("MediaKit", forHTTPHeaderField: "User-Agent")
         let data: Data
         let response: URLResponse
@@ -422,7 +422,7 @@ final class GitHubModel {
     private(set) var jobs: [Job] = []
     private(set) var notice: Notice?
     private(set) var copied = false
-    private(set) var readme: String?
+    private(set) var readmeHTML: String?
     private(set) var readmeLoading = false
     private var resolveTask: Task<Void, Never>?
     @ObservationIgnored private var runners: [UUID: [AssetTask]] = [:]
@@ -463,6 +463,8 @@ final class GitHubModel {
         items = []
         selectedTag = nil
         notice = nil
+        readmeHTML = nil
+        readmeLoading = false
         resolving = true
         resolveTask = Task { [weak self] in
             defer { self?.resolving = false }
@@ -534,18 +536,23 @@ final class GitHubModel {
     }
 
     func loadReadme() {
-        guard let link, readme == nil, !readmeLoading else { return }
+        guard let link, !readmeLoading else { return }
+        if let html = readmeHTML, !html.isEmpty { return }
+        readmeHTML = nil
         readmeLoading = true
         Task { [weak self] in
             defer { self?.readmeLoading = false }
             do {
-                let text = try await GitHubService.readme(link)
-                self?.readme = text
+                let html = try await GitHubService.readmeHTML(link)
+                self?.readmeHTML = html
             } catch {
-                self?.readme = ""
+                self?.readmeHTML = ""
+                self?.report("读取简介失败：\(error.localizedDescription)")
             }
         }
     }
+
+    var readmeCacheKey: String { link?.title ?? "" }
 
     func copySummary() {
         guard let link, let repo else { return }

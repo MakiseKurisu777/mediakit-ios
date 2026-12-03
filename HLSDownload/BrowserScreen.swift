@@ -233,6 +233,14 @@ struct BrowserTabScreen: View {
             Button { browser.setToolbarCollapsed(true) } label: {
                 Label("收起工具栏", systemImage: "chevron.down")
             }
+            Divider()
+            if let url = browser.view.url {
+                Button {
+                    LinkBookmarkStore.shared.add(name: url.host ?? "网页", url: url.absoluteString)
+                } label: {
+                    Label("收藏当前页", systemImage: "bookmark")
+                }
+            }
         } label: { browserGlyph("ellipsis") }
             .accessibilityLabel("浏览器更多操作")
     }

@@ -53,6 +53,7 @@ private struct DownloadList: View {
     @State private var isEditing = false
     @State private var selection: Set<URL> = []
     @State private var showPaste = false
+    @State private var showBookmarks = false
     @State private var pasteText = ""
     @State private var showCreateFolder = false
     @State private var folderName = ""
@@ -124,6 +125,12 @@ private struct DownloadList: View {
         .navigationTitle(folder?.name ?? "下载")
         .navigationBarTitleDisplayMode(folder == nil ? .large : .inline)
         .toolbar { toolbar }
+        .sheet(isPresented: $showBookmarks) {
+            BookmarkSheet(store: LinkBookmarkStore.shared) { url in
+                pasteText = url
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { openPastedURL() }
+            }
+        }
         .sheet(item: $request) { StreamPicker(request: $0, library: library, queued: {}) }
         .sheet(item: $moveRequest) { request in
             MoveMoviesSheet(library: library, movies: request.movies) { moved in
@@ -197,6 +204,10 @@ private struct DownloadList: View {
                 } else {
                     Button("添加 M3U8 链接", systemImage: "link.badge.plus") { showPaste = true }
                 }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("收藏的链接", systemImage: "bookmark") { showBookmarks = true }
+                    .accessibilityIdentifier("downloads.bookmarks")
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button("打开内置浏览器", systemImage: "safari", action: openBrowser)

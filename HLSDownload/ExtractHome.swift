@@ -1,4 +1,5 @@
 import AVKit
+import UIKit
 import Observation
 import SwiftUI
 
@@ -49,6 +50,10 @@ final class ClipnestModel {
     }
 
     var busy: Bool { work != nil }
+
+    func report(_ text: String, error: Bool = true) {
+        notice = Notice(text: text, error: error)
+    }
 
     func paste(_ values: [String]) {
         guard !busy, let value = values.first else { return }
@@ -254,6 +259,17 @@ struct PrimaryButton: ButtonStyle {
     }
 }
 
+struct SecondaryButton: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.subheadline.weight(.semibold))
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .padding(.horizontal, 8)
+            .background(Palette.soft.opacity(configuration.isPressed ? 0.65 : 1), in: RoundedRectangle(cornerRadius: 13))
+            .foregroundStyle(Palette.accent)
+    }
+}
+
 struct QuietButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -360,14 +376,18 @@ struct ExtractHome: View {
                     Spacer()
                     Button("取消", action: model.cancel).buttonStyle(QuietButton())
                 } else {
-                    PasteButton(payloadType: String.self) {
+                    Button {
                         linkFocused = false
-                        model.paste($0)
+                        if let text = UIPasteboard.general.string, !text.isEmpty {
+                            model.paste([text])
+                        } else {
+                            model.report("剪贴板里没有文字。")
+                        }
+                    } label: {
+                        Label("粘贴", systemImage: "doc.on.clipboard")
+                            .labelStyle(.titleAndIcon)
                     }
-                    .buttonBorderShape(.roundedRectangle(radius: 13))
-                    .controlSize(.large)
-                    .tint(Palette.accent)
-                    .frame(width: 96, height: 48)
+                    .buttonStyle(SecondaryButton())
                     .disabled(model.busy)
                     Button {
                         linkFocused = false

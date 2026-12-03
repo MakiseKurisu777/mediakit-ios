@@ -89,11 +89,29 @@ enum Accelerator {
     /// 小于 150 MB 多源全量竞速，大于等于则分块多源。
     static let chunkThreshold: Int64 = 150 * 1024 * 1024
     static let maxRacers = 3
-    static let raceLead: Double = 0.3
+    static let raceLead: Double = 0.5
 
     static func run(item: DownloadItem, sources: [URL], destination: URL,
                     report: @escaping @Sendable (Int64, Int64, Double, String) -> Void,
                     register: @escaping ([AssetTask]) -> Void) async throws -> URL {
+        var lastError: Error?
+        for round in 0..<2 {
+            do {
+                return try await attempt(item: item, sources: sources, destination: destination,
+                                         report: report, register: register)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastError = error
+                DownloadLog.write("第\(round + 1)轮失败 \(item.name): \(error.localizedDescription) | 源: \(sources.map { $0.host ?? "?" }.joined(separator: ","))")
+            }
+        }
+        throw lastError ?? GitHubError.network("所有下载源都中断了")
+    }
+
+    private static func attempt(item: DownloadItem, sources: [URL], destination: URL,
+                                report: @escaping @Sendable (Int64, Int64, Double, String) -> Void,
+                                register: @escaping ([AssetTask]) -> Void) async throws -> URL {
         let total = item.size
         guard total > 0 else {
             return try await single(item: item, sources: sources, destination: destination,
@@ -119,6 +137,7 @@ enum Accelerator {
             report(received, expected > 0 ? expected : max(item.size, 1), speed, source.host ?? "")
         }
         register([task])
+        DownloadLog.write("单源下载 \(item.name) ← \(source.host ?? "?")")
         return try await task.start()
     }
 
@@ -152,6 +171,7 @@ enum Accelerator {
             tasks.append(task)
         }
         register(tasks)
+        DownloadLog.write("竞速 \(item.name) \(total) 字节，源: \(candidates.compactMap { $0.host }.joined(separator: ","))")
 
         return try await withThrowingTaskGroup(of: (Int, URL).self) { group in
             for (index, task) in tasks.enumerated() {
@@ -200,34 +220,46 @@ enum Accelerator {
         let base = total / Int64(count)
         let box = ChunkBox(total: total)
         var segments: [URL] = []
-        var requests: [(URLRequest, URL)] = []
+        var plan: [(index: Int, start: Int64, end: Int64, temp: URL)] = []
 
         for index in 0..<count {
             let start = Int64(index) * base
             let end = index == count - 1 ? total - 1 : (Int64(index + 1) * base - 1)
-            let source = sources[index % max(sources.count, 1)]
-            var request = URLRequest(url: source)
-            request.timeoutInterval = 30
-            request.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
             let temp = folder.appendingPathComponent(String(format: "seg-%02d", index))
             segments.append(temp)
-            requests.append((request, temp))
+            plan.append((index, start, end, temp))
         }
 
-        let start = Date()
-        var tasks: [AssetTask] = []
-        for (index, pair) in requests.enumerated() {
-            let task = AssetTask(request: pair.0, destination: pair.1) { received, _, _ in
-                let sum = box.update(index: index, received: received)
-                let elapsed = max(Date().timeIntervalSince(start), 0.5)
-                report(sum, total, Double(sum) / elapsed, "分块 \(index + 1)/\(count)")
-            }
-            tasks.append(task)
-        }
-        register(tasks)
+        DownloadLog.write("分块 \(item.name) \(total) 字节 / \(count) 段，源: \(sources.compactMap { $0.host }.joined(separator: ","))")
+        let started = Date()
+
         try await withThrowingTaskGroup(of: Void.self) { group in
-            for task in tasks {
-                group.addTask { _ = try await task.start() }
+            for entry in plan {
+                group.addTask {
+                    var lastError: Error?
+                    for attempt in 0..<3 {
+                        let source = sources[(entry.index + attempt) % max(sources.count, 1)]
+                        var request = URLRequest(url: source)
+                        request.timeoutInterval = 30
+                        request.setValue("bytes=\(entry.start)-\(entry.end)", forHTTPHeaderField: "Range")
+                        let task = AssetTask(request: request, destination: entry.temp) { received, _, _ in
+                            let sum = box.update(index: entry.index, received: received)
+                            let elapsed = max(Date().timeIntervalSince(started), 0.5)
+                            report(sum, total, Double(sum) / elapsed, "分块 \(entry.index + 1)/\(count)")
+                        }
+                        register([task])
+                        do {
+                            _ = try await task.start()
+                            return
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch {
+                            lastError = error
+                            DownloadLog.write("第\(entry.index + 1)段第\(attempt + 1)次失败 ← \(source.host ?? "?"): \(error.localizedDescription)")
+                        }
+                    }
+                    throw lastError ?? GitHubError.network("第 \(entry.index + 1) 段下载失败")
+                }
             }
             try await group.waitForAll()
         }
@@ -237,11 +269,13 @@ enum Accelerator {
             let attributes = try? FileManager.default.attributesOfItem(atPath: segment.path)
             let actual = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
             if actual != expected {
+                DownloadLog.write("分段\(index + 1)长度不符：期望 \(expected) 实际 \(actual)")
                 throw GitHubError.network("第 \(index + 1) 段不完整，已中断")
             }
         }
 
         try merge(segments: segments, into: destination)
+        DownloadLog.write("合并完成 \(item.name)")
         return destination
     }
 

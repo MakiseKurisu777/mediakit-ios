@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import WebKit
 
 struct GitHubHome: View {
     let openSettings: (() -> Void)?
@@ -11,6 +12,7 @@ struct GitHubHome: View {
     @State private var showReadme = false
     @State private var naming = false
     @State private var newName = ""
+    @State private var showLog = false""
     @FocusState private var linkFocused: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -65,10 +67,16 @@ struct GitHubHome: View {
                 open(item)
             }
         }
+        .sheet(isPresented: $showLog) {
+            LogSheet()
+        }
         .sheet(isPresented: $showReadme) {
             ReadmeSheet(model: model,
                         title: model.link?.title ?? "",
-                        summary: model.repo?.description)
+                        summary: model.repo?.description,
+                        baseURL: model.link.flatMap {
+                            URL(string: "https://github.com/\($0.owner)/\($0.repo)/raw/HEAD/")
+                        })
         }
         .alert("收藏项目", isPresented: $naming) {
             TextField("名称", text: $newName)
@@ -121,15 +129,30 @@ struct GitHubHome: View {
 
     private func openSigner(_ url: URL) {
         install = nil
-        let query = url.absoluteString.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? url.absoluteString
+        guard let probe = URL(string: "nsk-sign://"), UIApplication.shared.canOpenURL(probe) else {
+            model.report("没有检测到全能签（nsk-sign:// 打不开），可以先用「用其它 App 打开」把文件交给签名工具。")
+            return
+        }
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "?&=#")
+        let query = url.absoluteString.addingPercentEncoding(withAllowedCharacters: allowed) ?? url.absoluteString
         guard let scheme = URL(string: "nsk-sign://web?url=\(query)") else { return }
-        UIApplication.shared.open(scheme) { opened in
+        DownloadLog.write("唤起全能签：\(scheme.absoluteString)")
+        UIApplication.shared.open(scheme, options: [:]) { opened in
             if !opened {
                 Task { @MainActor in
-                    model.report("没有检测到全能签，可以先用「用其它 App 打开」把文件交给签名工具。")
+                    model.report("全能签没有响应，可以先用「用其它 App 打开」。")
                 }
             }
         }
+    }
+
+    private func paste(from text: String?) {
+        guard let text, !text.isEmpty else {
+            model.report("剪贴板里没有文字。")
+            return
+        }
+        model.paste([text])
     }
 
     // MARK: 输入
@@ -160,14 +183,14 @@ struct GitHubHome: View {
                 }
             } else {
                 HStack(spacing: 10) {
-                    PasteButton(payloadType: String.self) {
+                    Button {
                         linkFocused = false
-                        model.paste($0)
+                        paste(from: UIPasteboard.general.string)
+                    } label: {
+                        Label("粘贴", systemImage: "doc.on.clipboard")
+                            .labelStyle(.titleAndIcon)
                     }
-                    .buttonBorderShape(.roundedRectangle(radius: 13))
-                    .controlSize(.large)
-                    .tint(Palette.accent)
-                    .frame(width: 96, height: 48)
+                    .buttonStyle(SecondaryButton())
                     Button {
                         linkFocused = false
                         model.resolve()
@@ -451,6 +474,9 @@ struct GitHubHome: View {
                 Text("本机文件")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
+                Button("日志") { showLog = true }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Palette.muted)
                 if !model.jobs.contains(where: { $0.active }) {
                     Button("清除记录") {
                         for job in model.jobs where !job.active { model.remove(job.id) }
@@ -673,44 +699,37 @@ struct ReadmeSheet: View {
     let model: GitHubModel
     let title: String
     let summary: String?
+    let baseURL: URL?
 
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    if let summary, !summary.isEmpty {
-                        Text(summary)
-                            .font(.body)
-                            .foregroundStyle(Palette.ink)
-                            .padding(14)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Palette.field, in: RoundedRectangle(cornerRadius: 13))
+            Group {
+                if model.readmeLoading {
+                    VStack(spacing: 12) {
+                        ProgressView()
+                        Text("正在读取简介…")
+                            .font(.subheadline)
+                            .foregroundStyle(Palette.muted)
                     }
-                    if model.readmeLoading {
-                        HStack(spacing: 10) {
-                            ProgressView()
-                            Text("正在读取 README…").font(.subheadline)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if let html = model.readmeHTML, !html.isEmpty {
+                    ReadmeWebView(html: page(html), baseURL: baseURL)
+                } else {
+                    VStack(spacing: 12) {
+                        if let summary, !summary.isEmpty {
+                            Text(summary)
+                                .font(.body)
+                                .multilineTextAlignment(.center)
                         }
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.top, 40)
-                    } else if let readme = model.readme {
-                        if readme.isEmpty {
-                            Text("这个项目没有 README，或者暂时读取不到。")
-                                .font(.subheadline)
-                                .foregroundStyle(Palette.muted)
-                        } else {
-                            Text(markdown(readme))
-                                .font(.callout)
-                                .lineSpacing(5)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
+                        Text("这个项目没有简介，或者暂时读取不到。")
+                            .font(.subheadline)
+                            .foregroundStyle(Palette.muted)
                     }
+                    .padding(24)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .padding(20)
-                .frame(maxWidth: 720)
-                .frame(maxWidth: .infinity)
             }
             .background(Color.white)
             .navigationTitle(title)
@@ -721,14 +740,80 @@ struct ReadmeSheet: View {
                 }
             }
         }
+        .task { model.loadReadme() }
     }
 
-    private func markdown(_ text: String) -> AttributedString {
-        let options = AttributedString.MarkdownParsingOptions(
-            interpretedSyntax: .full,
-            failurePolicy: .returnPartiallyParsedIfPossible
-        )
-        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+    private func page(_ fragment: String) -> String {
+        """
+        <!doctype html><html><head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+        <style>
+        body{font-family:-apple-system,"PingFang SC",sans-serif;font-size:15px;line-height:1.65;color:#1a1a26;margin:16px;}
+        img{max-width:100%;height:auto;}
+        pre,code{font-family:ui-monospace,Menlo,monospace;background:#f5f6f8;border-radius:6px;}
+        code{padding:2px 4px;font-size:13px;}
+        pre{padding:12px;overflow-x:auto;}
+        pre code{background:transparent;padding:0;}
+        h1,h2,h3{line-height:1.3;margin:22px 0 10px;}
+        h1{font-size:22px;}h2{font-size:19px;}h3{font-size:17px;}
+        a{color:#1c5ce0;text-decoration:none;}
+        table{border-collapse:collapse;width:100%;}
+        td,th{border:1px solid #e3e5ea;padding:6px 8px;text-align:left;}
+        blockquote{margin:0;padding-left:12px;border-left:3px solid #e3e5ea;color:#5a5a68;}
+        hr{border:none;border-top:1px solid #e3e5ea;margin:20px 0;}
+        </style></head><body>\(fragment)</body></html>
+        """
+    }
+}
+
+struct ReadmeWebView: UIViewRepresentable {
+    let html: String
+    let baseURL: URL?
+
+    func makeUIView(context: Context) -> WKWebView {
+        let web = WKWebView()
+        web.isOpaque = false
+        web.backgroundColor = .white
+        web.scrollView.backgroundColor = .white
+        return web
+    }
+
+    func updateUIView(_ web: WKWebView, context: Context) {
+        web.loadHTMLString(html, baseURL: baseURL)
+    }
+}
+
+struct LogSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                Text(text)
+                    .font(.system(size: 11, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+            }
+            .background(Color.white)
+            .navigationTitle("下载日志")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("清空") {
+                        DownloadLog.clear()
+                        text = DownloadLog.read()
+                    }
+                    .foregroundStyle(Palette.failure)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .task { text = DownloadLog.read() }
+        }
     }
 }
 
