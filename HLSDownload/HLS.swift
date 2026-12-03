@@ -236,9 +236,11 @@ enum HLSPlaylist {
             }
         }
         guard !options.isEmpty else { throw HLSError.playlist }
-        return options.sorted {
-            (Double($0.width ?? 1) * Double($0.height ?? 0), $0.bandwidth ?? 0) >
-            (Double($1.width ?? 1) * Double($1.height ?? 0), $1.bandwidth ?? 0)
+        return options.sorted { left, right in
+            let leftArea = Double(left.width ?? 1) * Double(left.height ?? 0)
+            let rightArea = Double(right.width ?? 1) * Double(right.height ?? 0)
+            if leftArea != rightArea { return leftArea > rightArea }
+            return (left.bandwidth ?? 0) > (right.bandwidth ?? 0)
         }
     }
 
