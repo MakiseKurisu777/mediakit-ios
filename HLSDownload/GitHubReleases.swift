@@ -217,13 +217,6 @@ enum GitHubService {
         return URLSession(configuration: config)
     }()
 
-    private static let probeSession: URLSession = {
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 8
-        config.timeoutIntervalForResource = 8
-        return URLSession(configuration: config)
-    }()
-
     static func repo(_ link: GitHubLink) async throws -> GHRepo {
         let path = "/repos/\(link.owner)/\(link.repo)"
         return try await first(urls: bases(path)) { try JSONDecoder().decode(GHRepo.self, from: $0) }
@@ -340,43 +333,9 @@ enum GitHubService {
         }
     }
 
-    /// 按持续吞吐排序下载源：每个源拉 1 MB 测真实速度，而不是只看首字节。
-    static func rankedSources(for item: DownloadItem) async -> [URL] {
-        let direct = item.url
-        var candidates = [direct]
-        for mirror in downloadMirrors {
-            if let url = URL(string: mirror + "/" + direct.absoluteString) {
-                candidates.append(url)
-            }
-        }
-        var measured: [(URL, Double)] = []
-        await withTaskGroup(of: (URL, Double)?.self) { group in
-            for candidate in candidates {
-                group.addTask { await measure(candidate) }
-            }
-            for await result in group {
-                if let result { measured.append(result) }
-            }
-        }
-        measured.sort { $0.1 > $1.1 }
-        let ranked = measured.map(\.0)
-        return ranked.isEmpty ? [direct] : ranked
-    }
-
-    private static func measure(_ url: URL) async -> (URL, Double)? {
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 6
-        request.setValue("bytes=0-1048575", forHTTPHeaderField: "Range")
-        let start = Date()
-        do {
-            let (data, response) = try await probeSession.data(for: request)
-            guard let http = response as? HTTPURLResponse,
-                  (200...299).contains(http.statusCode), !data.isEmpty else { return nil }
-            let elapsed = max(Date().timeIntervalSince(start), 0.05)
-            return (url, Double(data.count) / elapsed)
-        } catch {
-            return nil
-        }
+    /// 探测全部节点后按真实吞吐排序。
+    static func rankedSources(for item: DownloadItem, force: Bool = false) async -> [URL] {
+        await MirrorProbe.rank(for: item, force: force)
     }
 }
 
@@ -571,7 +530,7 @@ final class GitHubModel {
 
     // MARK: 下载
 
-    func download(_ item: DownloadItem) {
+    func download(_ item: DownloadItem, force: Bool = false) {
         guard let link, let tag = selectedTag else { return }
         if let existing = job(for: item), existing.active { return }
         jobs.removeAll { $0.item == item }
@@ -583,7 +542,7 @@ final class GitHubModel {
 
         Task { [weak self] in
             guard let self else { return }
-            let sources = await GitHubService.rankedSources(for: item)
+            let sources = await GitHubService.rankedSources(for: item, force: force)
             guard self.jobs.contains(where: { $0.id == id }) else { return }
             let total = max(item.size, 1)
             self.update(id) {
