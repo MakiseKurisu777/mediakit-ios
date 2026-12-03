@@ -1,10 +1,11 @@
 # MediaKit
 
-MediaKit 把 Slate Stream、Clipnest 和 Stillup 合并为一个原生 SwiftUI 媒体工具箱。iPhone 和 iPad 共用同一个 IPA，最低版本为 iOS / iPadOS 18。底部栏随时切换下载、提取和超分，新版系统使用 Liquid Glass，iPadOS 18 使用系统半透明材质。
+MediaKit 把 Slate Stream、Clipnest 和 Stillup 合并为一个原生 SwiftUI 媒体工具箱。iPhone 和 iPad 共用同一个 IPA，最低版本为 iOS / iPadOS 18。底部栏随时切换下载、提取、超分和 GitHub，新版系统使用 Liquid Glass，iPadOS 18 使用系统半透明材质。
 
 - **下载**支持粘贴 HLS 地址，也可在内置多标签浏览器里选择并预览嗅探到的画质。下载完成后，MP4 可在 App 内播放，或在系统「文件」的「我的 iPhone／iPad → MediaKit → MP4」查看。打开右上角的「添加」菜单可新建文件夹。点「选择」勾选多个视频，再点「移动」，或从单个视频的菜单打开同一个文件夹选择器。打开目标文件夹后也可以直接开始下载。
 - **提取**支持抖音、小红书和 B 站的公开分享链接，可复制文案、预览并保存媒体。B 站支持可访问画质切换。抖音多动图图集逐项显示，平台提供动态轨时可预览并按 MP4 保存。平台仅提供静态图时可保存图片。
 - **超分**使用四款离线 Real-ESRGAN 模型，分别覆盖照片和动漫插画，支持 2×、4× 放大、滑块对比和 PNG 导出。
+- **GitHub** 粘贴仓库地址或 Releases 链接，列出这个版本的资源文件，选一个直接下载。下载前会同时探测直连和多个镜像节点，用最先响应的那个，中断时换直连重试。文件保存在系统「文件」的 MediaKit 2 → GitHub 目录。
 
 MediaKit 独立安装。要带入原 Slate Stream 的文件，可在系统「文件」里把视频复制到 MediaKit 的 MP4 目录，回 App 后列表会刷新。
 
@@ -24,12 +25,11 @@ bash Scripts/build-ipa.sh
 
 从 **Actions → Build MediaKit IPA → Run workflow** 手动构建。下载 **MediaKit-unsigned** 构建产物，解压得到 IPA。Apple ID 和签名证书只用于安装。 [GitHub 托管 macOS 环境](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
 
-## Windows 爱思助手自签
+## 安装（超级签）
 
-1. 用数据线连接 iPhone，解锁并按系统提示信任电脑。
-2. 在爱思助手「工具箱 → IPA 文件签名」添加 `MediaKit-unsigned.ipa`，选择「使用 Apple ID 签名」并选中连接的设备。在爱思助手内完成 Apple ID 验证。
-3. 在爱思助手安装签名后生成的 IPA。按 iPhone 的提示启用「设置 → 隐私与安全性 → 开发者模式」，按系统指引重启并确认。若系统提示需信任开发者，按提示在「设置 → 通用 → VPN 与设备管理」操作。
-4. 免费账号的签名有效期通常为 7 天。到期前先把要保留的视频复制到 App 目录之外，再重新签名安装。 [爱思助手 IPA 签名教程](https://m.i4.cn/article/38195.html) · [Apple 开发者模式说明](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)
+1. 从 Actions 构建产物里取 `MediaKit-unsigned.ipa`。
+2. 交给超级签服务签名并安装，不需要 Apple ID 自签，也不用开发者模式。
+3. `MediaKit 2` 使用 `local.mediakit2.ios`，可以和已装的 1.3 版本共存。两个版本的沙盒互相独立，要迁移数据走「设置 → 备份」导出 ZIP，再在新版本里恢复。
 
 ## 用自带网页做真机验收
 
