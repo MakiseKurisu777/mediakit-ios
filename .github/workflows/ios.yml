@@ -109,8 +109,8 @@ jobs:
       - name: Read version
         id: version
         run: |
-          V=$(grep -E '^MARKETING_VERSION' BuildSettings.xcconfig | sed 's/.*= *//')
-          B=$(grep -E '^CURRENT_PROJECT_VERSION' BuildSettings.xcconfig | sed 's/.*= *//')
+          V=$(grep -E '^MARKETING_VERSION' BuildSettings.xcconfig | sed 's/.*= *//' | tr -d '\r')
+          B=$(grep -E '^CURRENT_PROJECT_VERSION' BuildSettings.xcconfig | sed 's/.*= *//' | tr -d '\r')
           echo "value=${V}-${B}" >> "$GITHUB_OUTPUT"
       - name: Publish release
         if: success()
