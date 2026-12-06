@@ -30,7 +30,18 @@ struct DownloadHome: View {
     }
 
     private func page(in folder: DownloadLibrary.Folder?) -> some View {
-        DownloadList(library: library, folder: folder, openSettings: openSettings) {
+        DownloadList(library: library, folder: folder, openSettings: openSettings,
+                     openBrowser: { browser = BrowserPresentation(folder: folder) },
+                     openLink: { address in openInBrowser(address, in: folder) })
+    }
+
+    private func openInBrowser(_ address: String, in folder: DownloadLibrary.Folder?) {
+        let text = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        // 收藏面板正在关闭，等它收起后再弹出浏览器。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            tabs.open()
+            tabs.active?.open(text)
             browser = BrowserPresentation(folder: folder)
         }
     }
@@ -46,6 +57,7 @@ private struct DownloadList: View {
     let folder: DownloadLibrary.Folder?
     let openSettings: (() -> Void)?
     let openBrowser: () -> Void
+    let openLink: (String) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var searchFocused: Bool
@@ -126,10 +138,12 @@ private struct DownloadList: View {
         .navigationBarTitleDisplayMode(folder == nil ? .large : .inline)
         .toolbar { toolbar }
         .sheet(isPresented: $showBookmarks) {
-            BookmarkSheet(store: LinkBookmarkStore.shared) { url in
-                pasteText = url
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { openPastedURL() }
-            }
+            BookmarkSheet(store: LinkBookmarkStore.shared,
+                          onPick: { url in openLink(url) },
+                          onParse: { url in
+                              pasteText = url
+                              DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { openPastedURL() }
+                          })
         }
         .sheet(item: $request) { StreamPicker(request: $0, library: library, queued: {}) }
         .sheet(item: $moveRequest) { request in

@@ -28,3 +28,12 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+CodaCore / Ferry (MakiseKurisu777/ferry, based on Coda v0.1.4)
+https://github.com/MakiseKurisu777/ferry
+
+AGPL-3.0-or-later
+
+MediaKit 内置 CodaCore（Vendor/CodaCore），包含 Ferry 的转存前端与管线。
+许可全文见仓库根目录 LICENSE 与 Vendor/CodaCore/LICENSE；
+上游第三方声明见 Vendor/CodaCore/ThirdPartyNotices。

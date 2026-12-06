@@ -26,7 +26,7 @@ final class FavoritesStore {
 
     private(set) var items: [FavoriteRepo] = []
     private(set) var checking = false
-    private let key = "MediaKit.GitHub.Favorites"
+    nonisolated static let storageKey = "MediaKit.GitHub.Favorites"
     private let cacheWindow: TimeInterval = 600
 
     init() {
@@ -70,6 +70,20 @@ final class FavoritesStore {
         save()
     }
 
+    /// 导入备份里的收藏，按 owner/repo 去重，已存在的不覆盖。返回新增条数。
+    @discardableResult
+    func merge(imported: [FavoriteRepo]) -> Int {
+        guard !imported.isEmpty else { return 0 }
+        var added = 0
+        for item in imported.reversed() {
+            guard !items.contains(where: { $0.owner == item.owner && $0.repo == item.repo }) else { continue }
+            items.insert(item, at: 0)
+            added += 1
+        }
+        if added > 0 { save() }
+        return added
+    }
+
     /// 并发检测每个收藏的最新 Release，10 分钟内不重复请求。
     func refresh(force: Bool = false) async {
         guard !checking, !items.isEmpty else { return }
@@ -110,13 +124,13 @@ final class FavoritesStore {
     }
 
     private func load() {
-        guard let data = UserDefaults.standard.data(forKey: key),
+        guard let data = UserDefaults.standard.data(forKey: Self.storageKey),
               let decoded = try? JSONDecoder().decode([FavoriteRepo].self, from: data) else { return }
         items = decoded
     }
 
     private func save() {
         guard let data = try? JSONEncoder().encode(items) else { return }
-        UserDefaults.standard.set(data, forKey: key)
+        UserDefaults.standard.set(data, forKey: Self.storageKey)
     }
 }

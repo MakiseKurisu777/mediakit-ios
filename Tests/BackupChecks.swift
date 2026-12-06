@@ -23,7 +23,15 @@ enum BackupChecks {
         try different.write(to: archived)
         try Data([1, 2]).write(to: folder.appendingPathComponent("Other.txt"))
         let creating = Progress(totalUnitCount: 0)
-        let item = try BackupArchive.create(in: external, library: library, resolverAddress: address, progress: creating)
+        let links = Data("[{\"url\":\"https://example.test/a.m3u8\"}]".utf8)
+        let favorites = Data("[{\"owner\":\"octo\",\"repo\":\"kit\"}]".utf8)
+        let ferryDefaults = Data("<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict/></plist>".utf8)
+        let ferryHistory = Data("[{\"id\":\"1\"}]".utf8)
+        let ferrySources = Data("{\"sources\":[]}".utf8)
+        let item = try BackupArchive.create(in: external, library: library, resolverAddress: address,
+                                           linkBookmarks: links, gitHubFavorites: favorites,
+                                           ferryDefaults: ferryDefaults, ferryHistory: ferryHistory,
+                                           ferrySources: ferrySources, progress: creating)
         let zip = external.appendingPathComponent(item.name)
         let listed = try BackupArchive.list(in: external)
         precondition(listed.map(\.name) == [item.name] && item.bytes > original.count)
@@ -35,6 +43,9 @@ enum BackupChecks {
         let restoring = Progress(totalUnitCount: 0)
         let fresh = try BackupArchive.restore(from: zip, library: library, progress: restoring)
         precondition(fresh.copied == 2 && fresh.alreadyPresent == 0 && fresh.resolverAddress == address)
+        precondition(fresh.linkBookmarks == links && fresh.gitHubFavorites == favorites)
+        precondition(fresh.ferryDefaults == ferryDefaults && fresh.ferryHistory == ferryHistory
+                     && fresh.ferrySources == ferrySources)
         precondition(restoring.fractionCompleted == 1)
         let restoredVideo = try Data(contentsOf: movie)
         let restoredChild = try Data(contentsOf: archived)
@@ -69,6 +80,6 @@ enum BackupChecks {
         let remaining = try BackupArchive.list(in: external)
         precondition(remaining.isEmpty && !manager.fileExists(atPath: zip.path))
         precondition(manager.fileExists(atPath: invalid.path) && manager.fileExists(atPath: copy.path))
-        print("Verified ZIP export, recovery into a new library, folder and byte integrity, conflicts, repeated recovery, invalid archives, and deletion.")
+        print("Verified ZIP export, recovery into a new library, folder and byte integrity, settings round-trip, conflicts, repeated recovery, invalid archives, and deletion.")
     }
 }

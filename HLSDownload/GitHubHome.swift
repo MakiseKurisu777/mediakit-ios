@@ -537,7 +537,7 @@ struct GitHubHome: View {
     // MARK: 其它
 
     private var appDisplayName: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "MediaKit 2"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "MediaKit"
     }
 
     private func status(_ notice: GitHubModel.Notice) -> some View {

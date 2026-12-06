@@ -5,3 +5,4 @@ xcuserdata/
 
 .build/
 HLSDownload/Models/*.mlmodelc/
+MediaKit.xcodeproj/project.xcworkspace/

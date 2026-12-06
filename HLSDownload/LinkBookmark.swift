@@ -28,7 +28,7 @@ final class LinkBookmarkStore {
     static let shared = LinkBookmarkStore()
 
     private(set) var items: [LinkBookmark] = []
-    private let key = "MediaKit.Link.Bookmarks"
+    nonisolated static let storageKey = "MediaKit.Link.Bookmarks"
 
     init() { load() }
 
@@ -63,15 +63,30 @@ final class LinkBookmarkStore {
         save()
     }
 
+    /// 导入备份里的收藏，按链接去重，已存在的不覆盖。返回新增条数。
+    @discardableResult
+    func merge(imported: [LinkBookmark]) -> Int {
+        guard !imported.isEmpty else { return 0 }
+        var added = 0
+        for item in imported.reversed() {
+            let trimmedURL = item.url.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedURL.isEmpty, !items.contains(where: { $0.url == trimmedURL }) else { continue }
+            items.insert(LinkBookmark(name: item.name, url: trimmedURL, addedAt: item.addedAt), at: 0)
+            added += 1
+        }
+        if added > 0 { save() }
+        return added
+    }
+
     private func load() {
-        guard let data = UserDefaults.standard.data(forKey: key),
+        guard let data = UserDefaults.standard.data(forKey: Self.storageKey),
               let decoded = try? JSONDecoder().decode([LinkBookmark].self, from: data) else { return }
         items = decoded
     }
 
     private func save() {
         guard let data = try? JSONEncoder().encode(items) else { return }
-        UserDefaults.standard.set(data, forKey: key)
+        UserDefaults.standard.set(data, forKey: Self.storageKey)
     }
 }
 
@@ -117,6 +132,7 @@ enum DownloadLog {
 struct BookmarkSheet: View {
     let store: LinkBookmarkStore
     let onPick: (String) -> Void
+    let onParse: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var adding = false
@@ -162,6 +178,12 @@ struct BookmarkSheet: View {
                         }
                     }
                     .contextMenu {
+                        Button {
+                            onParse(item.url)
+                            dismiss()
+                        } label: {
+                            Label("解析 M3U8", systemImage: "arrow.down.to.line")
+                        }
                         Button {
                             renameText = item.name
                             renaming = item

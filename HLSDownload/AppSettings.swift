@@ -84,7 +84,7 @@ private struct BackupSettings: View {
                 Button("从 ZIP 恢复", systemImage: "arrow.clockwise") { pick(.restore) }
                     .accessibilityIdentifier("backup.restore")
             } footer: {
-                Text("备份已下载的视频、文件夹和备用解析服务地址。API Key 保存在系统钥匙串中。")
+                Text("备份已下载的视频、文件夹、收藏的链接、GitHub 收藏、Ferry 的设置、转存历史和自定义音源，以及备用解析服务地址。API Key 和网易云账号保存在系统钥匙串中。")
             }
             .disabled(activity != nil)
 
@@ -222,8 +222,17 @@ private struct BackupSettings: View {
 
     private func create(in folder: URL) {
         let address = ResolverConnection.address(resolverAddress)?.absoluteString
+        let preferences = UserDefaults.standard
+        let links = preferences.data(forKey: LinkBookmarkStore.storageKey)
+        let favorites = preferences.data(forKey: FavoritesStore.storageKey)
+        let ferryDefaults = FerryData.defaults()
+        let ferryHistory = FerryData.history()
+        let ferrySources = FerryData.sources()
         withLibrary("正在创建备份…", operation: { library, progress in
-            try BackupArchive.create(in: folder, library: library, resolverAddress: address, progress: progress)
+            try BackupArchive.create(in: folder, library: library, resolverAddress: address,
+                                    linkBookmarks: links, gitHubFavorites: favorites,
+                                    ferryDefaults: ferryDefaults, ferryHistory: ferryHistory,
+                                    ferrySources: ferrySources, progress: progress)
         }) { item in
             items.insert(item, at: 0)
             message = "备份已保存到「\(folder.lastPathComponent)」。"
@@ -246,8 +255,36 @@ private struct BackupSettings: View {
                 resolverAddress = address.absoluteString
                 summary += "如需使用备用解析服务，请重新填写 API Key。"
             }
-            message = summary
+            let text = summary
+            let links = result.linkBookmarks
+            let favorites = result.gitHubFavorites
+            let ferryDefaults = result.ferryDefaults
+            let ferryHistory = result.ferryHistory
+            let ferrySources = result.ferrySources
+            Task { @MainActor in
+                let linkCount = Self.mergeLinks(links)
+                let favoriteCount = Self.mergeFavorites(favorites)
+                let ferryCount = FerryData.apply(defaults: ferryDefaults, history: ferryHistory, sources: ferrySources)
+                var detail = text
+                if linkCount > 0 || favoriteCount > 0 {
+                    detail += "导入 \(linkCount) 条链接收藏、\(favoriteCount) 个 GitHub 收藏。"
+                }
+                if ferryCount > 0 {
+                    detail += "已恢复 Ferry 的设置、转存历史和自定义音源，重启 App 后生效。"
+                }
+                message = detail
+            }
         }
+    }
+
+    @MainActor private static func mergeLinks(_ data: Data?) -> Int {
+        guard let data, let items = try? JSONDecoder().decode([LinkBookmark].self, from: data) else { return 0 }
+        return LinkBookmarkStore.shared.merge(imported: items)
+    }
+
+    @MainActor private static func mergeFavorites(_ data: Data?) -> Int {
+        guard let data, let items = try? JSONDecoder().decode([FavoriteRepo].self, from: data) else { return 0 }
+        return FavoritesStore.shared.merge(imported: items)
     }
 
     private func delete(_ item: BackupArchive.Item, in folder: URL) {
@@ -278,6 +315,63 @@ private struct BackupSettings: View {
             } catch {
                 message = error.localizedDescription
             }
+        }
+    }
+}
+
+/// Ferry（CodaCore）的数据落点。备份不依赖 CodaCore 的类型，直接按路径和键前缀读写。
+private enum FerryData {
+    /// CodaCore 用发布版命名空间存放 Ferry 数据，与 App 的 bundle id 无关。
+    static let namespace = "wow.caicai.coda"
+    /// Ferry 自己的偏好与 Coda 的播放设置。
+    static let keyPrefixes = ["ferry.", "settings."]
+
+    private static var support: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(namespace, isDirectory: true)
+    }
+
+    static func defaults() -> Data? {
+        var payload: [String: Any] = [:]
+        for (key, value) in UserDefaults.standard.dictionaryRepresentation()
+        where keyPrefixes.contains(where: key.hasPrefix) {
+            payload[key] = value
+        }
+        guard !payload.isEmpty else { return nil }
+        return try? PropertyListSerialization.data(fromPropertyList: payload, format: .xml, options: 0)
+    }
+
+    static func history() -> Data? {
+        try? Data(contentsOf: support.appendingPathComponent("ferry-history.json"))
+    }
+
+    static func sources() -> Data? {
+        try? Data(contentsOf: support.appendingPathComponent("CustomSources/sources.json"))
+    }
+
+    @discardableResult
+    static func apply(defaults: Data?, history: Data?, sources: Data?) -> Int {
+        var restored = 0
+        if let defaults,
+           let object = try? PropertyListSerialization.propertyList(from: defaults, options: [], format: nil),
+           let payload = object as? [String: Any] {
+            for (key, value) in payload where keyPrefixes.contains(where: key.hasPrefix) {
+                UserDefaults.standard.set(value, forKey: key)
+                restored += 1
+            }
+        }
+        if let history { restored += write(history, to: support.appendingPathComponent("ferry-history.json")) }
+        if let sources { restored += write(sources, to: support.appendingPathComponent("CustomSources/sources.json")) }
+        return restored
+    }
+
+    private static func write(_ data: Data, to url: URL) -> Int {
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url, options: .atomic)
+            return 1
+        } catch {
+            return 0
         }
     }
 }

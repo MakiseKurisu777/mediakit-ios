@@ -1,11 +1,12 @@
 # MediaKit
 
-MediaKit 把 Slate Stream、Clipnest 和 Stillup 合并为一个原生 SwiftUI 媒体工具箱。iPhone 和 iPad 共用同一个 IPA，最低版本为 iOS / iPadOS 18。底部栏随时切换下载、提取、超分和 GitHub，新版系统使用 Liquid Glass，iPadOS 18 使用系统半透明材质。
+MediaKit 把 Slate Stream、Clipnest 和 Stillup 合并为一个原生 SwiftUI 媒体工具箱。iPhone 和 iPad 共用同一个 IPA，最低版本为 iOS / iPadOS 18。底部栏随时切换下载、提取、超分、GitHub 和 Ferry，新版系统使用 Liquid Glass，iPadOS 18 使用系统半透明材质。
 
 - **下载**支持粘贴 HLS 地址，也可在内置多标签浏览器里选择并预览嗅探到的画质。下载完成后，MP4 可在 App 内播放，或在系统「文件」的「我的 iPhone／iPad → MediaKit → MP4」查看。打开右上角的「添加」菜单可新建文件夹。点「选择」勾选多个视频，再点「移动」，或从单个视频的菜单打开同一个文件夹选择器。打开目标文件夹后也可以直接开始下载。
 - **提取**支持抖音、小红书和 B 站的公开分享链接，可复制文案、预览并保存媒体。B 站支持可访问画质切换。抖音多动图图集逐项显示，平台提供动态轨时可预览并按 MP4 保存。平台仅提供静态图时可保存图片。
 - **超分**使用四款离线 Real-ESRGAN 模型，分别覆盖照片和动漫插画，支持 2×、4× 放大、滑块对比和 PNG 导出。
-- **GitHub** 粘贴仓库地址、Releases 或标签链接，显示项目简介、版本列表和该版本的全部资源文件。下载前会并发测速直连与镜像节点；小于 150 MB 的文件让多个源同时下载、进度领先者胜出，更大的文件切成 8～16 段并行拉取再合并。IPA 下载完成后点「安装」，可以直接唤起全能签（`nsk-sign://`）或交给其它签名 App。文件保存在系统「文件」的 MediaKit 2 → GitHub 目录。
+- **GitHub** 粘贴仓库地址、Releases 或标签链接，显示项目简介、版本列表和该版本的全部资源文件。下载前会并发测速直连与镜像节点；小于 150 MB 的文件让多个源同时下载、进度领先者胜出，更大的文件切成 8～16 段并行拉取再合并。IPA 下载完成后点「安装」，可以直接唤起全能签（`nsk-sign://`）或交给其它签名 App。文件保存在系统「文件」的 MediaKit → GitHub 目录。
+- **Ferry** 是并入的音乐转存工具：搜索 QQ 曲库、预检封面/歌词/云库匹配、下载并上传到网易云云盘。页面内用顶部分段控件切换转存、任务、音源和设置，音源可一键导入推荐脚本或手动导入。首次使用需要在「设置」里登录网易云并导入音源。
 
 MediaKit 独立安装。要带入原 Slate Stream 的文件，可在系统「文件」里把视频复制到 MediaKit 的 MP4 目录，回 App 后列表会刷新。
 
@@ -13,7 +14,7 @@ HLS 支持前台下载未加密的点播。常见 MPEG-TS、fMP4、字节范围�
 
 ## 在 macOS 打包
 
-使用 Xcode 26 或更新版本及 Python 3.11。在工程目录运行以下命令，生成 `Build/MediaKit-unsigned.ipa`。构建脚本会校验并编译 FFmpeg 8.1.3。
+使用 macOS 15.6 或更新版本、Xcode 26.3 或更新版本及 Python 3.11，并先在 Xcode → Settings → Components 安装 iOS 平台组件。在工程目录运行以下命令，生成 `Build/MediaKit-unsigned.ipa`。构建脚本会校验并编译 FFmpeg 8.1.3。
 
 ```sh
 bash Scripts/models.sh --convert
@@ -29,7 +30,7 @@ bash Scripts/build-ipa.sh
 
 1. 从 Actions 构建产物里取 `MediaKit-unsigned.ipa`。
 2. 交给超级签服务签名并安装，不需要 Apple ID 自签，也不用开发者模式。
-3. `MediaKit 2` 使用 `local.mediakit2.ios`，可以和已装的 1.3 版本共存。两个版本的沙盒互相独立，要迁移数据走「设置 → 备份」导出 ZIP，再在新版本里恢复。
+3. 安装包使用 `local.mediakit.ios`，与设备上已装的 MediaKit 是同一个 App。安装或重签可能覆盖旧数据，升级前先在「设置 → 备份与恢复」导出 ZIP，装好新版后再从同一位置恢复。备份包含已下载的视频、收藏的链接、GitHub 收藏，以及 Ferry 的设置、转存历史和自定义音源；网易云账号在钥匙串里，需要重新登录。
 
 ## 用自带网页做真机验收
 
