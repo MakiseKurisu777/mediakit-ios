@@ -14,6 +14,7 @@ final class DownloadLibrary: ObservableObject {
         let choice: StreamChoice
         let context: RequestContext
         let folder: Folder?
+        let startedInBrowser: Bool
         var state: State = .queued
         var bytesPerSecond: Int64 = 0
 
@@ -81,6 +82,7 @@ final class DownloadLibrary: ObservableObject {
     }
 
     @Published private(set) var entries: [Entry] = []
+    @Published private(set) var latestBrowserDownload: String?
     @Published private(set) var movies: [Movie] = []
     @Published private(set) var folders: [Folder] = []
     @Published private(set) var metadata: [Movie: MovieMetadata] = [:]
@@ -96,11 +98,16 @@ final class DownloadLibrary: ObservableObject {
         refresh()
     }
 
-    func enqueue(_ choice: StreamChoice, context: RequestContext, title: String, folder: Folder? = nil) {
-        guard !backupInProgress else { error = FolderError.backupInProgress.localizedDescription; return }
-        entries.append(Entry(title: Self.cleanTitle(title), choice: choice, context: context, folder: folder))
+    func enqueue(_ choice: StreamChoice, context: RequestContext, title: String, folder: Folder? = nil,
+                 startedInBrowser: Bool = false) throws {
+        guard !backupInProgress else { throw FolderError.backupInProgress }
+        if startedInBrowser { latestBrowserDownload = nil }
+        entries.append(Entry(title: Self.cleanTitle(title), choice: choice, context: context,
+                             folder: folder, startedInBrowser: startedInBrowser))
         startNext()
     }
+
+    func dismissBrowserCompletion() { latestBrowserDownload = nil }
 
     func cancel(_ id: UUID) {
         if let active, active.id == id {
@@ -262,11 +269,16 @@ final class DownloadLibrary: ObservableObject {
                                           }, onMerge: { [weak self] in
                                               await self?.updateActive(entry.id, to: .merging)
                                           })
+            if entry.startedInBrowser { latestBrowserDownload = destination.deletingPathExtension().lastPathComponent }
             entries.removeAll { $0.id == entry.id }
             refresh()
         } catch {
             let cancelled = Task.isCancelled || error is CancellationError
             update(entry.id, to: cancelled ? .cancelled : .failed(error.localizedDescription))
+            if !cancelled {
+                let info = error as NSError
+                DownloadLog.write("视频下载失败 · \(info.domain) \(info.code)", source: .download, issue: true)
+            }
         }
         activeDestination = nil
         active = nil

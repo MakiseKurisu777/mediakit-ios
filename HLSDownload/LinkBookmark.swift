@@ -93,17 +93,27 @@ final class LinkBookmarkStore {
 // MARK: - 下载日志
 
 enum DownloadLog {
+    private static let queue = DispatchQueue(label: "MediaKit.DownloadLog", qos: .utility)
+
     static var file: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("日志", isDirectory: true)
             .appendingPathComponent("download.log")
     }
 
-    static func write(_ text: String) {
+    enum Source: String, CaseIterable, Sendable {
+        case github = "GitHub"
+        case extraction = "提取"
+        case playback = "播放"
+        case download = "下载"
+    }
+
+    static func write(_ text: String, source: Source = .github, issue: Bool = false) {
         let stamp = ISO8601DateFormatter().string(from: Date())
-        let line = "[\(stamp)] \(text)\n"
+        let message = text.split(whereSeparator: \.isNewline).joined(separator: " ")
+        let line = "[\(stamp)] [\(source.rawValue)] [\(issue ? "!" : "i")] \(message)\n"
         let target = file
-        DispatchQueue.global(qos: .utility).async {
+        queue.async {
             let fm = FileManager.default
             try? fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
             if let attributes = try? fm.attributesOfItem(atPath: target.path),
@@ -120,12 +130,76 @@ enum DownloadLog {
         }
     }
 
-    static func read() -> String {
-        (try? String(contentsOf: file, encoding: .utf8)) ?? "暂无日志"
+    struct Snapshot: Equatable, Sendable {
+        var entries: [Entry] = []
+        var fileSize: UInt64 = 0
+        var hasEarlierBytes = false
+    }
+
+    struct Entry: Identifiable, Equatable, Sendable {
+        let id: UInt64
+        let original: String
+        let timestamp: Date?
+        let message: String
+        let source: Source
+        let isIssue: Bool
+    }
+
+    static func tail(bytes: Int) -> Snapshot {
+        queue.sync {
+            guard let handle = try? FileHandle(forReadingFrom: file) else { return Snapshot() }
+            defer { try? handle.close() }
+            do {
+                let size = try handle.seekToEnd()
+                let limit = UInt64(max(0, bytes))
+                let start = size > limit ? size - limit : 0
+                let from = start > 0 ? start - 1 : 0
+                try handle.seek(toOffset: from)
+                let data = try handle.readToEnd() ?? Data()
+                let newline: UInt8 = 10
+                var lines = data.split(separator: newline, omittingEmptySubsequences: false)[...]
+                var offset = from
+                if start > 0, let first = lines.first {
+                    offset += UInt64(first.count) + 1
+                    lines = lines.dropFirst()
+                }
+                let dateFormat = ISO8601DateFormatter()
+                let issueTerms = ["失败", "不符", "错误", "超时", "中断", "未发送数据", "无法",
+                                  "timed out", "error", "failed", "HTTP 4", "HTTP 5"]
+                let entries: [Entry] = lines.compactMap { line in
+                    let id = offset
+                    offset += UInt64(line.count) + 1
+                    guard !line.isEmpty else { return nil }
+                    let raw = String(decoding: line, as: UTF8.self)
+                    let timestamp: Date?
+                    var message: String
+                    if raw.first == "[", let end = raw.firstIndex(of: "]") {
+                        timestamp = dateFormat.date(from: String(raw[raw.index(after: raw.startIndex)..<end]))
+                        message = String(raw[raw.index(after: end)...]).trimmingCharacters(in: .whitespaces)
+                    } else {
+                        timestamp = nil
+                        message = raw
+                    }
+                    var source: Source = .github
+                    var isIssue = issueTerms.contains { message.localizedCaseInsensitiveContains($0) }
+                    if let entrySource = Source.allCases.first(where: { message.hasPrefix("[\($0.rawValue)] ") }) {
+                        source = entrySource
+                        message.removeFirst(entrySource.rawValue.count + 3)
+                        isIssue = message.hasPrefix("[!] ")
+                        if isIssue || message.hasPrefix("[i] ") { message.removeFirst(4) }
+                    }
+                    return Entry(id: id, original: raw, timestamp: timestamp, message: message,
+                                 source: source, isIssue: isIssue)
+                }
+                return Snapshot(entries: entries, fileSize: size, hasEarlierBytes: start > 0)
+            } catch {
+                return Snapshot()
+            }
+        }
     }
 
     static func clear() {
-        try? FileManager.default.removeItem(at: file)
+        queue.sync { try? FileManager.default.removeItem(at: file) }
     }
 }
 
@@ -198,9 +272,7 @@ struct BookmarkSheet: View {
                     }
                 }
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .background(Color.white)
+            .listStyle(.insetGrouped)
             .navigationTitle("收藏的链接")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

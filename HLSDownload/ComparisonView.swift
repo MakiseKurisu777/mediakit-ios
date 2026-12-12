@@ -139,8 +139,11 @@ struct FullComparison: View {
     var body: some View {
         VStack(spacing: 16) {
             HStack {
-                Button("完成") { dismiss() }
-                    .fontWeight(.semibold)
+                Button {
+                    dismiss()
+                } label: {
+                    Text("完成").fontWeight(.semibold).frame(minWidth: 44, minHeight: 44)
+                }
                 Spacer()
                 Picker("预览放大", selection: $zoom) {
                     Text("适合").tag(CGFloat(1))

@@ -17,34 +17,35 @@ struct FerryTasksView: View {
         coordinator.tasks.filter { $0.phase == .failed }
     }
 
+    let isActive: Bool
+
     var body: some View {
-        NavigationStack {
-            List {
-                if coordinator.tasks.isEmpty {
-                    Section {
-                        FerryEmptyState(icon: "list.bullet.rectangle",
-                                        title: "还没有任务",
-                                        message: "在「转存」里搜歌并确认后，这里会显示解析、下载、上传的实时进度。")
-                    }
-                }
-                if !active.isEmpty { section("进行中", active) }
-                if !failed.isEmpty { section("失败", failed) }
-                if !finished.isEmpty { section("已完成", finished) }
-                if !coordinator.history.isEmpty {
-                    Section {
-                        NavigationLink("查看历史记录") { FerryHistoryView() }
-                    }
+        List {
+            if coordinator.tasks.isEmpty {
+                Section {
+                    FerryEmptyState(icon: "list.bullet.rectangle",
+                                    title: "还没有任务",
+                                    message: "在「转存」里搜歌并确认后，这里会显示解析、下载、上传的实时进度。")
                 }
             }
-            .navigationTitle("任务")
-            .toolbar {
+            if !active.isEmpty { section("进行中", active) }
+            if !failed.isEmpty { section("失败", failed) }
+            if !finished.isEmpty { section("已完成", finished) }
+            if !coordinator.history.isEmpty {
+                Section {
+                    NavigationLink("查看历史记录") { FerryHistoryView() }
+                }
+            }
+        }
+        .toolbar {
+            if isActive {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         Button("清空已完成") { coordinator.clearFinished() }
                         Button("停止全部", role: .destructive) { coordinator.cancelAll() }
                             .disabled(active.isEmpty)
                     } label: {
-                        Image(systemName: "ellipsis.circle")
+                        Label("任务操作", systemImage: "ellipsis.circle")
                     }
                 }
             }

@@ -111,8 +111,22 @@ struct ResolverChecks {
         } catch ClipnestError.publicShareUnavailable {}
         let original = DouyinPublicResolver.cleanVideo(["https://aweme.snssdk.com/aweme/v1/playwm/?video_id=sample&ratio=720p"])
         precondition(original?.urls.first?.pathComponents.last == "play")
-        precondition(original?.urls.first?.query == "video_id=sample&ratio=720p")
+        precondition(original?.urls.map(\.host) == ["aweme.snssdk.com", "www.douyin.com", "www.iesdouyin.com", "aweme.snssdk.com"])
+        precondition(original?.urls.allSatisfy { $0.query == "video_id=sample&ratio=720p" } == true)
+        let play = "https://aweme.snssdk.com/aweme/v1/play/?video_id=a%2Fb&line=0"
+        let backups = DouyinPublicResolver.cleanVideo([play, play, "https://cdn.example/clip"])
+        precondition(backups?.urls.map(\.host) == ["aweme.snssdk.com", "cdn.example", "www.douyin.com", "www.iesdouyin.com"])
+        precondition(backups?.urls.last?.query == "video_id=a%2Fb&line=0")
+        precondition(original?.urls.last?.pathComponents.last == "playwm")
         precondition(DouyinPublicResolver.cleanVideo(["https://unknown.example/aweme/v1/playwm/"]) == nil)
+        let mediaURL = URL(string: "https://media.example/clip.mp4")!
+        let fullRange = HTTPURLResponse(url: mediaURL, statusCode: 206, httpVersion: nil,
+                                        headerFields: ["Content-Range": "bytes 0-8191/8192", "Content-Type": "video/mp4"])!
+        let html = HTTPURLResponse(url: mediaURL, statusCode: 200, httpVersion: nil,
+                                   headerFields: ["Content-Type": "text/html; charset=utf-8"])!
+        precondition(CompleteMediaResponse.received(fullRange, bytes: 8192))
+        precondition(!CompleteMediaResponse.received(fullRange, bytes: 4096))
+        precondition(!CompleteMediaResponse.received(html, bytes: 8192))
         let redNote = PlatformShareLink.extract(from: "生活记录 https://xhslink.cn/o/example 好内容")!
         precondition(redNote.platform == .xiaohongshu && redNote.url.path == "/o/example")
         precondition(PlatformShareLink.extract(from: "https://www.rednote.com/discovery/item/1234567890abcdef12345678")?.platform == .xiaohongshu)

@@ -17,33 +17,42 @@ struct WorkspaceView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: wide ? 26 : 16) {
-                    if wide {
-                        HStack(alignment: .top, spacing: 22) {
+                    if workspace.photo != nil {
+                        if wide {
+                            HStack(alignment: .top, spacing: 20) {
+                                preview(height: canvasHeight)
+                                controls.frame(width: 330)
+                            }
+                        } else {
                             preview(height: canvasHeight)
-                            controls.frame(width: 330)
+                            controls
                         }
                     } else {
-                        preview(height: canvasHeight)
-                        controls
+                        emptyWorkspace
+
                     }
                 }
                 .frame(maxWidth: wide ? 1_240 : 620)
-                .padding(.horizontal, wide ? 32 : 18)
-                .padding(.top, wide ? 30 : 12)
-                .padding(.bottom, 26)
+                .padding(.horizontal, wide ? 32 : 20)
+                .padding(.top, workspace.photo == nil ? 8 : 16)
+                .padding(.bottom, 20)
                 .frame(maxWidth: .infinity)
             }
             .scrollBounceBehavior(.basedOnSize)
         }
         .background(StillupStyle.background.ignoresSafeArea())
         .navigationTitle("超分")
+        .navigationBarTitleDisplayMode(.large)
         .toolbar {
             if let openSettings {
                 ToolbarItem(placement: .topBarLeading) { AppSettingsButton(action: openSettings) }
             }
             if workspace.photo != nil {
                 ToolbarItem(placement: .topBarTrailing) {
-                    photoPicker("换一张", systemImage: "photo.on.rectangle", prominent: false)
+                    PhotosPicker(selection: $pickerItem, matching: .images, preferredItemEncoding: .current) {
+                        Label("更换照片", systemImage: "photo").labelStyle(.iconOnly)
+                    }
+                    .disabled(workspace.busy)
                 }
             }
         }
@@ -70,51 +79,36 @@ struct WorkspaceView: View {
         Binding(get: { workspace.error != nil }, set: { if !$0 { workspace.error = nil } })
     }
 
+    private var emptyWorkspace: some View {
+        HomePanel(title: "选取照片", icon: "photo.on.rectangle", detail: "放大照片或插画，对比原图与增强效果") {
+            if workspace.loading {
+                ProgressView("正在读取照片…")
+            } else {
+                photoPicker
+            }
+        }
+    }
+
     private func preview(height: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             if let photo = workspace.photo {
                 HStack {
                     Text("预览").font(.headline).accessibilityAddTraits(.isHeader)
                     Spacer()
-                    Button {
+                    Button("全屏预览", systemImage: "arrow.up.left.and.arrow.down.right") {
                         showFullPreview = true
-                    } label: {
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .frame(width: 44, height: 38)
                     }
-                    .accessibilityLabel("全屏预览")
+                    .labelStyle(.iconOnly)
+                    .frame(minWidth: 44, minHeight: 44)
                 }
                 ComparisonView(photo: photo, result: workspace.result, split: $split)
-                    .padding(8)
                     .frame(height: height)
-                    .background(StillupStyle.canvas, in: RoundedRectangle(cornerRadius: 16))
+                    .background(StillupStyle.canvas, in: RoundedRectangle(cornerRadius: 12))
                 ComparisonLabels(photo: photo, result: workspace.result)
-                if let result = workspace.result {
-                    exportRow(result)
-                }
-            } else {
-                VStack(spacing: 13) {
-                    Image(systemName: "photo")
-                        .font(.system(size: 32, weight: .light))
-                        .foregroundStyle(StillupStyle.accent)
-                        .frame(width: 66, height: 66)
-                        .background(.white.opacity(0.84), in: RoundedRectangle(cornerRadius: 20))
-                        .accessibilityHidden(true)
-                    Text("选一张图开始").font(.title3.weight(.semibold))
-                    if workspace.loading {
-                        ProgressView("正在读取照片")
-                            .padding(.vertical, 8)
-                    } else {
-                        photoPicker("选取照片", systemImage: "plus", prominent: true)
-                    }
-                }
-                .frame(maxWidth: .infinity, minHeight: height)
-                .background(StillupStyle.canvas, in: RoundedRectangle(cornerRadius: 16))
+                if let result = workspace.result { exportRow(result) }
             }
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(Panel())
+        .modifier(Card())
     }
 
     private var controls: some View {
@@ -126,8 +120,11 @@ struct WorkspaceView: View {
             .pickerStyle(.segmented)
             .disabled(workspace.busy)
 
-            VStack(spacing: 7) {
-                ForEach(workspace.kind.models) { model in modelRow(model) }
+            VStack(spacing: 0) {
+                ForEach(Array(workspace.kind.models.enumerated()), id: \.element.id) { index, model in
+                    if index > 0 { Divider() }
+                    modelRow(model)
+                }
             }
             .disabled(workspace.busy)
 
@@ -167,15 +164,13 @@ struct WorkspaceView: View {
                 Button { workspace.start() } label: {
                     Label("开始超分", systemImage: "sparkles")
                         .font(.body.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 36)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                 }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.roundedRectangle(radius: 13))
+                .buttonStyle(PrimaryButton())
                 .disabled(workspace.plan?.canEnlarge != true || workspace.busy)
             }
         }
-        .padding(16)
-        .modifier(Panel())
+        .modifier(Card())
     }
 
     private func modelRow(_ model: UpscaleModel) -> some View {
@@ -183,45 +178,28 @@ struct WorkspaceView: View {
         return Button {
             workspace.model = model
         } label: {
-            HStack(spacing: 10) {
-                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
-                    .font(.body)
-                    .foregroundStyle(selected ? StillupStyle.accent : .secondary)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 5) {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 7) {
-                            Text(model.title).font(.subheadline.weight(.semibold))
-                            recommendation(model)
-                        }
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(model.title).font(.subheadline.weight(.semibold))
-                            recommendation(model)
-                        }
-                    }
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(model.title)
+                        .font(.subheadline.weight(.semibold))
                     Text(model.description)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Spacer(minLength: 0)
+                Spacer(minLength: 4)
+                if selected {
+                    Image(systemName: "checkmark")
+                        .foregroundStyle(appTint)
+                        .accessibilityHidden(true)
+                }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(minHeight: 44)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(ModelRowStyle(selected: selected))
+        .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    private func recommendation(_ model: UpscaleModel) -> some View {
-        Text(model.recommendation)
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(model.isPreferred ? StillupStyle.accent : .secondary)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3)
-            .background(model.isPreferred ? StillupStyle.accent.opacity(0.09) : Color.gray.opacity(0.10), in: Capsule())
     }
 
     private func progressRow(_ progress: Double) -> some View {
@@ -238,77 +216,39 @@ struct WorkspaceView: View {
                 .accessibilityLabel("超分进度")
             Button("取消") { workspace.cancel() }
                 .font(.subheadline)
-                .frame(minHeight: 40)
+                .frame(minWidth: 44, minHeight: 44)
                 .disabled(workspace.cancelling)
         }
     }
 
-    @ViewBuilder
-    private func photoPicker(_ title: String, systemImage: String, prominent: Bool) -> some View {
-        if prominent {
-            picker(title, systemImage: systemImage)
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.roundedRectangle(radius: 12))
-                .controlSize(.large)
-        } else {
-            picker(workspace.loading ? "读取中" : title, systemImage: systemImage)
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.roundedRectangle(radius: 12))
-        }
-    }
-
-    private func picker(_ title: String, systemImage: String) -> some View {
+    private var photoPicker: some View {
         PhotosPicker(selection: $pickerItem, matching: .images, preferredItemEncoding: .current) {
-            Label(title, systemImage: systemImage).font(.subheadline.weight(.semibold))
+            Label("打开照片图库", systemImage: "photo")
         }
+        .buttonStyle(PrimaryButton(minHeight: 46))
         .disabled(workspace.busy)
     }
 
     private func exportRow(_ result: UpscaleResult) -> some View {
-        HStack(spacing: 10) {
-            Button {
-                Task { await workspace.save() }
-            } label: {
-                Label(workspace.saved ? "已存入照片" : "存入照片", systemImage: workspace.saved ? "checkmark" : "arrow.down.to.line")
-                    .frame(maxWidth: .infinity, minHeight: 26)
-            }
-            .disabled(workspace.busy || workspace.saved)
-            ShareLink(item: result.file.url, preview: SharePreview("MediaKit · \(result.size.label)")) {
-                Label("分享 PNG", systemImage: "square.and.arrow.up")
-                    .frame(maxWidth: .infinity, minHeight: 26)
-            }
-            .disabled(workspace.busy)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) { exportActions(result) }
+            VStack(alignment: .leading, spacing: 8) { exportActions(result) }
         }
-        .font(.subheadline.weight(.semibold))
-        .buttonStyle(.bordered)
-        .buttonBorderShape(.roundedRectangle(radius: 11))
+        .buttonStyle(QuietButton())
     }
-}
 
-private struct Panel: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .background(.white, in: RoundedRectangle(cornerRadius: 22))
-            .overlay {
-                RoundedRectangle(cornerRadius: 22)
-                    .strokeBorder(StillupStyle.border, lineWidth: 1)
-                    .allowsHitTesting(false)
-            }
-    }
-}
-
-private struct ModelRowStyle: ButtonStyle {
-    let selected: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 12)
-        configuration.label
-            .foregroundStyle(StillupStyle.ink)
-            .background(selected ? StillupStyle.accent.opacity(0.065) : StillupStyle.background, in: shape)
-            .overlay {
-                shape.strokeBorder(selected ? StillupStyle.accent.opacity(0.43) : StillupStyle.border, lineWidth: 1)
-            }
-            .contentShape(shape)
-            .opacity(configuration.isPressed ? 0.68 : 1)
+    @ViewBuilder
+    private func exportActions(_ result: UpscaleResult) -> some View {
+        Button(workspace.saved ? "已存入照片" : "存入照片",
+               systemImage: workspace.saved ? "checkmark" : "arrow.down.to.line") {
+            Task { await workspace.save() }
+        }
+        .disabled(workspace.busy || workspace.saved)
+        .frame(minHeight: 44)
+        ShareLink(item: result.file.url, preview: SharePreview("MediaKit · \(result.size.label)")) {
+            Label("分享 PNG", systemImage: "square.and.arrow.up")
+        }
+        .disabled(workspace.busy)
+        .frame(minHeight: 44)
     }
 }

@@ -21,42 +21,65 @@ struct FerryTransferView: View {
     @State private var sourceID: String?
     @State private var sourceName: String?
 
+    @FocusState private var searchFocused: Bool
+    let isActive: Bool
+
     var body: some View {
-        NavigationStack {
-            List {
-                if !sources.hasEnabledSources {
-                    Section {
-                        FerryEmptyState(icon: "antenna.radiowaves.left.and.right",
-                                        title: "还没有音源",
-                                        message: "到「音源」标签导入一个，才能解析音频。")
-                    }
-                }
-                if let errorMessage {
-                    Section {
-                        Text(errorMessage).font(.footnote).foregroundStyle(.red)
-                    }
-                }
-                if results.isEmpty && !isSearching {
-                    Section {
-                        FerryEmptyState(icon: "magnifyingglass",
-                                        title: "搜索 QQ 曲库",
-                                        message: "输入歌名或歌手。QQ 独占的歌也能搜到，不需要 QQ 账号。")
-                    }
-                }
-                if !results.isEmpty {
-                    Section {
-                        ForEach(results) { song in
-                            row(song)
+        List {
+            Section {
+                HStack(spacing: 12) {
+                    Image(systemName: "music.note").foregroundStyle(.secondary).accessibilityHidden(true)
+                    TextField("歌名或歌手", text: $query)
+                        .focused($searchFocused)
+                        .submitLabel(.search)
+                        .onSubmit(search)
+                    if isSearching {
+                        ProgressView().accessibilityLabel("正在搜索")
+                    } else {
+                        Button("搜索", systemImage: "magnifyingglass") {
+                            if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                searchFocused = true
+                            } else { search() }
                         }
-                    } header: {
-                        Text("结果 · \(results.count)")
+                        .labelStyle(.iconOnly)
+                        .frame(width: 44, height: 44)
+                        .buttonStyle(.borderless)
                     }
+                }
+                .frame(minHeight: 44)
+                .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 8))
+            }
+            if !sources.hasEnabledSources {
+                Section {
+                    FerryEmptyState(icon: "antenna.radiowaves.left.and.right",
+                                    title: "还没有音源",
+                                    message: "到「音源」标签导入一个，才能解析音频。")
                 }
             }
-            .navigationTitle("转存")
-            .searchable(text: $query, prompt: "歌名或歌手，如 周杰伦 晴天")
-            .onSubmit(of: .search) { search() }
-            .toolbar {
+            if let errorMessage {
+                Section {
+                    Text(errorMessage).font(.footnote).foregroundStyle(.red)
+                }
+            }
+            if results.isEmpty && !isSearching && sources.hasEnabledSources {
+                Section {
+                    FerryEmptyState(icon: "magnifyingglass",
+                                    title: "搜索 QQ 曲库",
+                                    message: "输入歌名或歌手。QQ 独占的歌也能搜到，不需要 QQ 账号。")
+                }
+            }
+            if !results.isEmpty {
+                Section {
+                    ForEach(results) { song in
+                        row(song)
+                    }
+                } header: {
+                    Text("结果 · \(results.count)")
+                }
+            }
+        }
+        .toolbar {
+            if isActive {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         ForEach(qualityOptions, id: \.self) { item in
@@ -76,21 +99,21 @@ struct FerryTransferView: View {
                     .accessibilityIdentifier("ferryQuality")
                 }
             }
-            .safeAreaInset(edge: .bottom) {
-                if !basket.isEmpty {
-                    basketBar
-                }
-            }
-            .sheet(isPresented: $showConfirm) {
-                FerryConfirmSheet(songs: confirmSongs, quality: quality, preflights: preflights,
-                                  sourceID: $sourceID, sourceName: $sourceName) {
-                    let songs = basket
-                    basket.removeAll()
-                    Task { await coordinator.enqueue(songs, quality: quality, sourceID: sourceID, sourceName: sourceName) }
-                }
-            }
-            .onAppear { quality = prefs.defaultQuality }
         }
+        .safeAreaInset(edge: .bottom) {
+            if !basket.isEmpty {
+                basketBar
+            }
+        }
+        .sheet(isPresented: $showConfirm) {
+            FerryConfirmSheet(songs: confirmSongs, quality: quality, preflights: preflights,
+                              sourceID: $sourceID, sourceName: $sourceName) {
+                let songs = basket
+                basket.removeAll()
+                Task { await coordinator.enqueue(songs, quality: quality, sourceID: sourceID, sourceName: sourceName) }
+            }
+        }
+        .onAppear { quality = prefs.defaultQuality }
     }
 
     private var qualityOptions: [AudioQuality] {

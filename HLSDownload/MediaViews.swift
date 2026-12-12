@@ -33,9 +33,7 @@ struct MovieDetails: View {
                     LabeledContent("文件平均码率", value: metadata?.bitrate.flatMap(StreamChoice.bitrateLabel) ?? "—")
                 }
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .background(Color.white)
+            .listStyle(.insetGrouped)
             .navigationTitle("视频详情")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
@@ -48,58 +46,27 @@ struct MovieDetails: View {
 struct StreamPicker: View {
     let request: StreamRequest
     let library: DownloadLibrary
+    var startedInBrowser = false
+    var inExistingNavigation = false
     let queued: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var choices: [StreamChoice] = []
     @State private var error: String?
     @State private var revision = 0
+    @State private var queueError: String?
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if let error {
-                    ContentUnavailableView {
-                        Label("无法解析视频", systemImage: "exclamationmark.circle")
-                    } description: { Text(error) } actions: {
-                        Button("重新解析") { self.error = nil; revision += 1 }.buttonStyle(.bordered)
-                    }
-                } else if choices.isEmpty {
-                    ProgressView("正在解析 HLS…").frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if choices.count == 1, let choice = choices.first {
-                    details(for: choice)
-                } else {
-                    List {
-                        Section {
-                            ForEach(choices) { choice in
-                                NavigationLink {
-                                    details(for: choice)
-                                } label: {
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        HStack {
-                                            Text(choice.label).font(.headline)
-                                            if choices.count > 1, choice.id == choices.first?.id {
-                                                Text(choice.dimensions == nil ? "最高带宽" : "最高清")
-                                                    .font(.caption).foregroundStyle(appTint)
-                                            }
-                                        }
-                                        if !choice.detail.isEmpty {
-                                            Text(choice.detail).font(.caption).foregroundStyle(.secondary)
-                                        }
-                                    }.padding(.vertical, 4)
-                                }
-                            }
-                        } header: { Text(request.title) } footer: { Text("点开画质可查看详情、预览开头片段或下载。") }
-                    }
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
-                    .background(Color.white)
-                }
+        Group {
+            if inExistingNavigation {
+                content
+            } else {
+                NavigationStack { content }
             }
-            .navigationTitle(choices.count == 1 ? "视频检查" : "选择画质")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
         }
         .tint(appTint)
+        .alert("无法开始下载", isPresented: Binding(get: { queueError != nil }, set: { if !$0 { queueError = nil } })) {
+            Button("好", role: .cancel) { queueError = nil }
+        } message: { Text(queueError ?? "") }
         .task(id: revision) {
             do {
                 if revision == 0, let known = request.choices { choices = known }
@@ -110,11 +77,63 @@ struct StreamPicker: View {
         }
     }
 
+    private var content: some View {
+        Group {
+            if let error {
+                ContentUnavailableView {
+                    Label("无法解析视频", systemImage: "exclamationmark.circle")
+                } description: { Text(error) } actions: {
+                    Button("重新解析") { self.error = nil; revision += 1 }.buttonStyle(.bordered)
+                }
+            } else if choices.isEmpty {
+                ProgressView("正在解析 HLS…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if choices.count == 1, let choice = choices.first {
+                details(for: choice)
+            } else {
+                List {
+                    Section {
+                        ForEach(choices) { choice in
+                            NavigationLink {
+                                details(for: choice)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    HStack {
+                                        Text(choice.label).font(.headline)
+                                        if choices.count > 1, choice.id == choices.first?.id {
+                                            Text(choice.dimensions == nil ? "最高带宽" : "最高清")
+                                                .font(.caption).foregroundStyle(appTint)
+                                        }
+                                    }
+                                    if !choice.detail.isEmpty {
+                                        Text(choice.detail).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }.padding(.vertical, 4)
+                            }
+                        }
+                    } header: { Text(request.title) } footer: { Text("点开画质可查看详情、预览开头片段或下载。") }
+                }
+                .listStyle(.insetGrouped)
+            }
+        }
+        .navigationTitle(choices.count == 1 ? "视频检查" : "选择画质")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if !inExistingNavigation {
+                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+            }
+        }
+    }
+
     private func details(for choice: StreamChoice) -> some View {
         StreamDetails(choice: choice, request: request, downloader: library.downloader) {
-            library.enqueue(choice, context: request.context, title: request.title, folder: request.folder)
-            dismiss()
-            queued()
+            do {
+                try library.enqueue(choice, context: request.context, title: request.title,
+                                    folder: request.folder, startedInBrowser: startedInBrowser)
+                queued()
+                if !inExistingNavigation { dismiss() }
+            } catch {
+                queueError = error.localizedDescription
+            }
         }
     }
 }
@@ -163,9 +182,7 @@ struct StreamDetails: View {
                 if let audio = choice.audioName { LabeledContent("音轨", value: audio) }
             }
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .background(Color.white)
+        .listStyle(.insetGrouped)
         .navigationTitle("视频检查")
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom) {

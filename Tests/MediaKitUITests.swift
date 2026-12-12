@@ -66,6 +66,20 @@ final class MediaKitUITests: XCTestCase {
         XCTAssertTrue(findMovie("Interview A", in: app).isHittable)
     }
 
+    func testEmptyLinkActionsFocusInput() {
+        let app = XCUIApplication()
+        app.launch()
+        for (title, id, action) in [("提取", "extract", "解析"), ("GitHub", "github", "打开仓库")] {
+            tool(title, id: id, in: app).tap()
+            XCTAssertFalse(app.buttons["查看示例"].exists)
+            let submit = app.buttons[action]
+            XCTAssertTrue(submit.waitForExistence(timeout: 5) && submit.isEnabled)
+            submit.tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+            app.swipeDown()
+        }
+    }
+
     func testBarSwitchingAndScrolling() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -80,7 +94,7 @@ final class MediaKitUITests: XCTestCase {
         capture("Downloads", app)
 
         if UIDevice.current.userInterfaceIdiom == .phone {
-            XCTAssertEqual(app.tabBars.firstMatch.buttons.count, 3)
+            XCTAssertEqual(app.tabBars.firstMatch.buttons.count, 5)
             XCTAssertLessThan(downloads.frame.midX, extract.frame.midX)
             XCTAssertLessThan(extract.frame.midX, upscale.frame.midX)
             XCTAssertGreaterThan(downloads.frame.midY, app.frame.midY)
@@ -109,9 +123,10 @@ final class MediaKitUITests: XCTestCase {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.76))
             .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.28)))
         let wasCollapsed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            app.navigationBars["下载"].frame.height < expandedHeight - 16 && !(search.exists && search.isHittable)
+            app.navigationBars["下载"].frame.height < expandedHeight - 16
         }, object: nil)
         capture("Scrolled", app)
+        XCTAssertTrue(search.isHittable)
         XCTAssertEqual(XCTWaiter.wait(for: [wasCollapsed], timeout: 5), .completed)
     }
 
@@ -122,7 +137,6 @@ final class MediaKitUITests: XCTestCase {
         app.launch()
 
         app.buttons["downloads.add"].tap()
-        app.buttons["新建文件夹"].tap()
         let alert = app.alerts["新建文件夹"]
         XCTAssertTrue(alert.waitForExistence(timeout: 4))
         alert.textFields.firstMatch.tap()
@@ -137,7 +151,7 @@ final class MediaKitUITests: XCTestCase {
         let browser = app.buttons["downloads.browser"]
         browser.tap()
         let close = app.buttons["browser.close"]
-        let address = app.buttons["browser.address"]
+        let address = app.textFields["browser.address"]
         XCTAssertTrue(close.waitForExistence(timeout: 6) && close.isHittable)
         let downloads = tool("下载", id: "downloads", in: app)
         XCTAssertFalse(downloads.exists && downloads.isHittable)
@@ -145,7 +159,7 @@ final class MediaKitUITests: XCTestCase {
         XCTAssertFalse(close.frame.intersects(address.frame))
         capture("Browser", app)
         address.tap()
-        XCTAssertTrue(app.navigationBars["网页地址"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 4))
         app.buttons["取消"].tap()
         close.tap()
         XCTAssertTrue(app.navigationBars["Clips"].waitForExistence(timeout: 4))
@@ -179,11 +193,61 @@ final class MediaKitUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["下载"].waitForExistence(timeout: 4))
     }
 
-    private func tool(_ title: String, id: String, in app: XCUIApplication) -> XCUIElement {
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            return app.buttons["tool.\(id)"]
+    func testBrowserDownloadKeepsPageAndFollowsTabChanges() async throws {
+        let fixture = URL(string: "http://127.0.0.1:8391/")!
+        let request = URLRequest(url: fixture, timeoutInterval: 3)
+        guard let (_, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200 else {
+            throw XCTSkip("Start the local HLS demo fixture on port 8391 before running this test.")
         }
-        return app.tabBars.buttons[title]
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+
+        app.buttons["downloads.browser"].tap()
+        let field = app.textFields["browser.address"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText(fixture.absoluteString + "\n")
+
+        let demoButton = app.webViews.buttons["TS 音画合一"]
+        XCTAssertTrue(demoButton.waitForExistence(timeout: 12))
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            app.navigationBars["浏览器"].swipeDown()
+            XCTAssertTrue(app.buttons["downloads.browser"].waitForExistence(timeout: 5))
+            app.buttons["downloads.browser"].tap()
+            XCTAssertTrue(demoButton.waitForExistence(timeout: 5))
+        }
+        demoButton.tap()
+        app.buttons["browser.candidates"].tap()
+        let candidate = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "index.m3u8")).firstMatch
+        XCTAssertTrue(candidate.waitForExistence(timeout: 12))
+        candidate.tap()
+
+        let download = app.buttons["下载为 MP4"]
+        XCTAssertTrue(download.waitForExistence(timeout: 12))
+        download.tap()
+        let status = app.buttons["browser.downloadStatus"]
+        XCTAssertTrue(status.waitForExistence(timeout: 12))
+        XCTAssertTrue(app.buttons["browser.close"].isHittable)
+        XCTAssertTrue(demoButton.exists)
+
+        let newTab = app.buttons["browser.newTab"]
+        if !newTab.isHittable { app.buttons["浏览器更多操作"].tap() }
+        XCTAssertTrue(newTab.waitForExistence(timeout: 6))
+        newTab.tap()
+        XCTAssertTrue(app.staticTexts["打开视频网页"].waitForExistence(timeout: 6))
+        XCTAssertTrue(status.exists)
+
+        status.tap()
+        XCTAssertTrue(app.navigationBars["浏览器下载"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["已保存到视频库"].waitForExistence(timeout: 45))
+        capture("BrowserDownload", app)
+    }
+
+    private func tool(_ title: String, id: String, in app: XCUIApplication) -> XCUIElement {
+        let tab = app.tabBars.buttons[title]
+        return tab.exists || UIDevice.current.userInterfaceIdiom != .pad ? tab : app.buttons[title]
     }
 
     private func item(_ identifier: String, in app: XCUIApplication) -> XCUIElement {

@@ -14,7 +14,9 @@ final class ClipnestModel {
         var error = false
     }
 
-    var input = ""
+    var input = "" {
+        didSet { if notice?.error == true { notice = nil } }
+    }
     private(set) var post: Post?
     private(set) var selection: Set<Int> = []
     private(set) var savedImages: Set<Int> = []
@@ -31,19 +33,19 @@ final class ClipnestModel {
         post?.videoVariants.first { $0.id == videoQualityID } ?? post?.videoVariants.first
     }
     var sheet: Preview?
+    var playback: MoviePlaybackRequest?
     private var workTask: Task<Void, Never>?
     private var workID: UUID?
     private var lastURL: URL?
+    private var postURL: URL?
 
     enum Preview: Identifiable {
         case album([AlbumItem], Int)
-        case video(URL)
         case info(VideoFile, Date)
 
         var id: String {
             switch self {
             case .album(_, let index): "album-\(index)"
-            case .video(let url): url.absoluteString
             case .info: "info"
             }
         }
@@ -56,21 +58,18 @@ final class ClipnestModel {
     }
 
     func paste(_ values: [String]) {
-        guard !busy, let value = values.first else { return }
+        guard !busy, let value = values.first, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         input = value
         parse()
     }
 
     func parse() {
-        guard !busy else { return }
+        guard !busy, !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         guard let link = PlatformShareLink.extract(from: input) else {
             notice = Notice(text: ClipnestError.invalidLink.localizedDescription, error: true)
             return
         }
-        let preferences = UserDefaults.standard
-        let server = preferences.string(forKey: ResolverConnection.preferenceKey) ?? ""
-        let requiresKey = preferences.bool(forKey: ResolverConnection.needsKeyConfirmation)
-        let connection = server.isEmpty || requiresKey ? nil : try? ResolverConnection(address: server, apiKey: KeyStore.read())
+        let connection = resolverConnection
         let refresh = link.url == lastURL
         lastURL = link.url
         start(.parsing) { _ in
@@ -91,13 +90,16 @@ final class ClipnestModel {
             }
             try Task.checkCancellation()
             self.replacePost(result)
+            self.postURL = link.url
+            DownloadLog.write("已解析 \(link.url.host ?? "分享链接")", source: .extraction)
         }
     }
 
-    func demo(album: Bool) {
-        guard !busy, let demo = MediaLibrary.demo(album: album) else { return }
-        notice = nil
-        replacePost(demo)
+    private var resolverConnection: ResolverConnection? {
+        let preferences = UserDefaults.standard
+        let server = preferences.string(forKey: ResolverConnection.preferenceKey) ?? ""
+        let requiresKey = preferences.bool(forKey: ResolverConnection.needsKeyConfirmation)
+        return server.isEmpty || requiresKey ? nil : try? ResolverConnection(address: server, apiKey: KeyStore.read())
     }
 
     func copyCaption() {
@@ -148,7 +150,7 @@ final class ClipnestModel {
     func handleVideo(_ source: MediaSource, audio: MediaSource? = nil, save: Bool) {
         guard !busy else { return }
         if !save, let video {
-            sheet = .video(video.url)
+            playback = MoviePlaybackRequest(url: video.url)
             return
         }
         start(video == nil ? .video : .savingVideo) { id in
@@ -160,16 +162,7 @@ final class ClipnestModel {
             if let cached = self.video {
                 file = cached
             } else {
-                let downloaded = try await MediaLibrary.video(source, audio: audio) { stage in
-                    guard self.workID == id else { return }
-                    self.videoStage = stage
-                    self.progress = nil
-                } onProgress: { stage, progress in
-                    Task { @MainActor in
-                        guard self.workID == id, self.work == .video, self.videoStage == stage else { return }
-                        self.progress = progress
-                    }
-                }
+                let downloaded = try await self.downloadVideo(source, audio: audio, id: id)
                 guard !Task.isCancelled else {
                     try? FileManager.default.removeItem(at: downloaded.url)
                     throw CancellationError()
@@ -183,8 +176,45 @@ final class ClipnestModel {
                 self.videoSavedAt = Date()
                 self.notice = Notice(text: "已保存视频到相册")
             } else {
-                self.sheet = .video(file.url)
+                self.playback = MoviePlaybackRequest(url: file.url)
             }
+        }
+    }
+
+    private func downloadVideo(_ source: MediaSource, audio: MediaSource?, id: UUID) async throws -> VideoFile {
+        func fetch(_ source: MediaSource, audio: MediaSource?) async throws -> VideoFile {
+            try await MediaLibrary.video(source, audio: audio) { stage in
+                guard self.workID == id else { return }
+                self.videoStage = stage
+                self.progress = nil
+            } onProgress: { stage, progress in
+                Task { @MainActor in
+                    guard self.workID == id, self.work == .video, self.videoStage == stage else { return }
+                    self.progress = progress
+                }
+            }
+        }
+
+        do {
+            return try await fetch(source, audio: audio)
+        } catch {
+            try Task.checkCancellation()
+            guard let post, !post.isDemo, post.platform == .douyin, let postURL,
+                  error as? ClipnestError == .mediaUnavailable else { throw error }
+
+            let connection = resolverConnection
+            DownloadLog.write("抖音媒体候选均失败，重新获取播放地址", source: .extraction)
+            if let updated = try? await DouyinPublicResolver().resolve(url: postURL),
+               updated.id == post.id, case .video(let refreshed?, _, _) = updated.media, refreshed != source {
+                do { return try await fetch(refreshed, audio: nil) }
+                catch { try Task.checkCancellation() }
+            }
+            try Task.checkCancellation()
+            guard let connection else { throw ClipnestError.mediaUnavailable }
+            let alternate = try await DouyinResolver(connection: connection).resolve(url: postURL, refresh: true)
+            guard case .video(let alternateSource?, _, _) = alternate.media,
+                  alternateSource != source else { throw ClipnestError.mediaUnavailable }
+            return try await fetch(alternateSource, audio: nil)
         }
     }
 
@@ -225,6 +255,8 @@ final class ClipnestModel {
                 try await operation(id)
             } catch {
                 if !Task.isCancelled {
+                    let errorInfo = error as NSError
+                    DownloadLog.write("提取操作失败 · \(errorInfo.domain) \(errorInfo.code)", source: .extraction, issue: true)
                     if let urlError = error as? URLError {
                         notice = Notice(text: urlError.code == .timedOut ? "连接超时，请重试。" : "网络连接失败，请检查网络和解析服务地址。", error: true)
                     } else {
@@ -237,56 +269,208 @@ final class ClipnestModel {
 }
 
 enum Palette {
-    static let ink = Color(red: 0.10, green: 0.10, blue: 0.15)
-    static let muted = Color(red: 0.34, green: 0.34, blue: 0.42)
+    static let ink = Color.primary
+    static let muted = Color.secondary
     static let accent = appTint
+    static let pasteFill = Color(red: 0.91, green: 0.94, blue: 1)
     static let soft = appTint.opacity(0.08)
     static let field = fieldFill
-    static let line = Color(red: 0.90, green: 0.92, blue: 0.95)
-    static let canvas = Color.white
+    static let line = Color(uiColor: .separator)
+    static let canvas = Color(uiColor: .systemGroupedBackground)
+    static let surface = Color(uiColor: .secondarySystemGroupedBackground)
     static let success = Color(red: 0.09, green: 0.38, blue: 0.24)
     static let failure = Color(red: 0.62, green: 0.19, blue: 0.23)
 }
 
 struct PrimaryButton: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.subheadline.weight(.semibold))
-            .frame(maxWidth: .infinity, minHeight: 48)
-            .padding(.horizontal, 12)
-            .background(Palette.accent.opacity(configuration.isPressed ? 0.82 : 1), in: RoundedRectangle(cornerRadius: 13))
-            .foregroundStyle(.white)
-    }
-}
+    var minHeight: CGFloat = 44
+    @Environment(\.isEnabled) private var enabled
 
-struct SecondaryButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.subheadline.weight(.semibold))
-            .frame(maxWidth: .infinity, minHeight: 48)
-            .padding(.horizontal, 8)
-            .background(Palette.soft.opacity(configuration.isPressed ? 0.65 : 1), in: RoundedRectangle(cornerRadius: 13))
-            .foregroundStyle(Palette.accent)
+            .frame(maxWidth: .infinity, minHeight: minHeight)
+            .padding(.horizontal, 12)
+            .foregroundStyle(enabled ? Color.white : Palette.muted)
+            .background(enabled ? Palette.accent : Palette.field, in: Capsule())
+            .opacity(configuration.isPressed ? 0.75 : 1)
     }
 }
 
 struct QuietButton: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.subheadline.weight(.semibold))
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 13)
             .frame(minHeight: 44)
-            .background(Palette.soft.opacity(configuration.isPressed ? 0.6 : 1), in: RoundedRectangle(cornerRadius: 11))
-            .foregroundStyle(Palette.accent)
+            .foregroundStyle(enabled ? Palette.accent : Palette.muted)
+            .background(Palette.soft, in: Capsule())
+            .opacity(configuration.isPressed ? 0.75 : 1)
+    }
+}
+
+/// Uses the system paste authorization while matching the adjacent action's dimensions.
+struct NativeTextPasteButton: UIViewRepresentable {
+    let onPaste: (String) -> Void
+    @Environment(\.isEnabled) private var enabled
+
+    func makeUIView(context: Context) -> PasteTarget { PasteTarget() }
+
+    func updateUIView(_ view: PasteTarget, context: Context) {
+        view.onPaste = onPaste
+        view.isUserInteractionEnabled = enabled
+        view.alpha = enabled ? 1 : 0.5
+    }
+
+    final class PasteTarget: UIView {
+        var onPaste: ((String) -> Void)?
+
+        init() {
+            super.init(frame: .zero)
+            let accepted = UIPasteConfiguration(forAccepting: NSString.self)
+            accepted.addAcceptableTypeIdentifiers(NSURL.readableTypeIdentifiersForItemProvider)
+            pasteConfiguration = accepted
+            let configuration = UIPasteControl.Configuration()
+            configuration.cornerStyle = .capsule
+            configuration.displayMode = .iconAndLabel
+            configuration.baseBackgroundColor = UIColor(Palette.pasteFill)
+            configuration.baseForegroundColor = UIColor(appTint)
+            let button = UIPasteControl(configuration: configuration)
+            button.target = self
+            button.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(button)
+            NSLayoutConstraint.activate([
+                button.topAnchor.constraint(equalTo: topAnchor),
+                button.bottomAnchor.constraint(equalTo: bottomAnchor),
+                button.leadingAnchor.constraint(equalTo: leadingAnchor),
+                button.trailingAnchor.constraint(equalTo: trailingAnchor)
+            ])
+        }
+
+        required init?(coder: NSCoder) { return nil }
+
+        override func paste(itemProviders: [NSItemProvider]) {
+            guard let provider = itemProviders.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else {
+                guard let link = itemProviders.first(where: { $0.canLoadObject(ofClass: NSURL.self) }) else { return }
+                _ = link.loadObject(ofClass: NSURL.self) { [weak self] value, _ in
+                    guard let url = value as? URL else { return }
+                    Task { @MainActor [weak self] in self?.onPaste?(url.absoluteString) }
+                }
+                return
+            }
+            _ = provider.loadObject(ofClass: NSString.self) { [weak self] text, _ in
+                guard let text = text as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                Task { @MainActor [weak self] in self?.onPaste?(text) }
+            }
+        }
+    }
+}
+
+struct HomePanel<Content: View>: View {
+    let title: String
+    let icon: String
+    let detail: String
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(Palette.accent)
+                    .frame(width: 42, height: 42)
+                    .background(Palette.soft, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+                    Text(detail).font(.subheadline).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            content
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Palette.surface, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+    }
+}
+
+struct LinkFieldStyle: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .textFieldStyle(.plain)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+            .background(Palette.field, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+}
+
+struct LinkActions: View {
+    let title: String
+    let icon: String
+    let hint: String
+    let paste: (String) -> Void
+    let submit: () -> Void
+    @ScaledMetric(relativeTo: .body) private var height: CGFloat = 46
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.scenePhase) private var phase
+    @State private var hasText = false
+    @State private var showEmpty = false
+
+    var body: some View {
+        let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+        layout {
+            Group {
+                if hasText {
+                    NativeTextPasteButton(onPaste: paste)
+                        .accessibilityHint(Text(hint))
+                } else {
+                    Button {
+                        refresh()
+                        if !hasText { showEmpty = true }
+                    } label: {
+                        Label("粘贴", systemImage: "doc.on.clipboard")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(Palette.accent)
+                            .frame(maxWidth: .infinity, minHeight: max(44, height))
+                            .background(Palette.pasteFill, in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: max(44, height))
+            Button(action: submit) {
+                Label(title, systemImage: icon)
+                    .labelStyle(.titleAndIcon)
+                    .minimumScaleFactor(0.85)
+            }
+            .buttonStyle(PrimaryButton(minHeight: max(44, height)))
+        }
+        .onAppear { refresh() }
+        .onChange(of: phase) { _, value in if value == .active { refresh() } }
+        .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in refresh() }
+        .alert("剪贴板里没有文字", isPresented: $showEmpty) {
+            Button("好", role: .cancel) {}
+        } message: { Text("请先复制链接或分享文字。") }
+    }
+
+    // 只查询可用类型，实际内容仍由用户点击系统粘贴控件后交付。
+    private func refresh() {
+        let board = UIPasteboard.general
+        hasText = board.hasStrings || board.hasURLs
     }
 }
 
 struct Card: ViewModifier {
     func body(content: Content) -> some View {
-        content.padding(20)
+        content.padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.white, in: RoundedRectangle(cornerRadius: 23))
-            .overlay { RoundedRectangle(cornerRadius: 23).strokeBorder(Palette.line, lineWidth: 1) }
+            .background(Palette.surface, in: RoundedRectangle(cornerRadius: 16))
     }
 }
 
@@ -321,12 +505,11 @@ struct ExtractHome: View {
                         }
                         if let notice = model.notice { status(notice) }
                     }
-                    if model.post == nil || model.post?.isDemo == true { samples }
                 }
                 .frame(maxWidth: split ? 1090 : 580)
                 .padding(.horizontal, geometry.size.width >= 760 ? 36 : 20)
-                .padding(.top, 24)
-                .padding(.bottom, 34)
+                .padding(.top, 8)
+                .padding(.bottom, 20)
                 .frame(maxWidth: .infinity)
             }
             .scrollDismissesKeyboard(.interactively)
@@ -336,17 +519,17 @@ struct ExtractHome: View {
         .foregroundStyle(Palette.ink)
         .tint(Palette.accent)
         .navigationTitle("提取")
+        .navigationBarTitleDisplayMode(.large)
         .toolbar {
             if let openSettings {
                 ToolbarItem(placement: .topBarLeading) { AppSettingsButton(action: openSettings) }
             }
         }
+        .modifier(MoviePlayerPresenter(request: $model.playback))
         .sheet(item: $model.sheet) { preview in
             switch preview {
             case .album(let items, let startingIndex):
                 AlbumPreview(items: items, startingIndex: startingIndex)
-            case .video(let url):
-                PlayerSheet(url: url)
             case .info(let file, let date):
                 VideoInfo(file: file, date: date)
                     .presentationDetents([.medium, .large])
@@ -356,53 +539,37 @@ struct ExtractHome: View {
 
     private var editor: some View {
         @Bindable var model = model
-        return VStack(alignment: .leading, spacing: 15) {
-            TextField("粘贴抖音、小红书或 B 站分享链接", text: $model.input, axis: .vertical)
-                .font(.body)
+        return HomePanel(title: "分享链接", icon: "link", detail: "抖音、小红书和 B 站") {
+            TextField("输入链接或分享文字", text: $model.input, axis: .vertical)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-                .lineLimit(2...4)
+                .lineLimit(1...4)
                 .focused($linkFocused)
                 .disabled(model.busy)
-                .padding(14)
-                .frame(minHeight: 68, alignment: .topLeading)
-                .background(Palette.field, in: RoundedRectangle(cornerRadius: 13))
                 .accessibilityLabel("平台分享链接或文字")
+                .modifier(LinkFieldStyle())
 
-            HStack(spacing: 9) {
-                if model.work == .parsing {
-                    ProgressView()
-                    Text("正在解析…").font(.subheadline.weight(.medium))
+            if model.work == .parsing {
+                HStack {
+                    ProgressView("正在解析链接…")
                     Spacer()
                     Button("取消", action: model.cancel).buttonStyle(QuietButton())
-                } else {
-                    Button {
-                        linkFocused = false
-                        if let text = UIPasteboard.general.string, !text.isEmpty {
-                            model.paste([text])
-                        } else {
-                            model.report("剪贴板里没有文字。")
-                        }
-                    } label: {
-                        Label("粘贴", systemImage: "doc.on.clipboard")
-                            .labelStyle(.titleAndIcon)
-                    }
-                    .buttonStyle(SecondaryButton())
-                    .disabled(model.busy)
-                    Button {
-                        linkFocused = false
-                        model.parse()
-                    } label: {
-                        Label("解析", systemImage: "arrow.right")
-                            .labelStyle(.titleAndIcon)
-                    }
-                    .buttonStyle(PrimaryButton())
-                    .disabled(model.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.busy)
-                    .opacity(model.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.busy ? 0.55 : 1)
                 }
+            } else {
+                LinkActions(title: "解析", icon: "arrow.right", hint: "粘贴后解析链接") { text in
+                    linkFocused = false
+                    model.paste([text])
+                } submit: {
+                    guard !model.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        linkFocused = true
+                        return
+                    }
+                    linkFocused = false
+                    model.parse()
+                }
+                .disabled(model.busy)
             }
         }
-        .modifier(Card())
     }
 
     @ViewBuilder private func media(_ post: Post) -> some View {
@@ -419,19 +586,8 @@ struct ExtractHome: View {
             .font(.subheadline)
             .foregroundStyle(notice.error ? Palette.failure : Palette.success)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14)
-            .background(notice.error ? Palette.failure.opacity(0.07) : Palette.success.opacity(0.07), in: RoundedRectangle(cornerRadius: 13))
+            .padding(.horizontal, 4)
             .accessibilityAddTraits(.updatesFrequently)
-    }
-
-    private var samples: some View {
-        HStack(spacing: 10) {
-            Button("体验图文示例") { model.demo(album: true) }
-            Button("体验视频示例") { model.demo(album: false) }
-        }
-        .buttonStyle(QuietButton())
-        .frame(maxWidth: .infinity)
-        .disabled(model.busy)
     }
 }
 

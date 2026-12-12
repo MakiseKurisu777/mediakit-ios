@@ -4,75 +4,71 @@ import UIKit
 
 @MainActor
 final class PlayerOrientationDelegate: NSObject, UIApplicationDelegate {
-    private static var requested: UIInterfaceOrientationMask?
+    private static var playerMask: UIInterfaceOrientationMask?
     private static var requestID = UUID()
-    private static var motionObserver: NSObjectProtocol?
-    private static var startingOrientation: UIDeviceOrientation?
 
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
         let idiom = window?.traitCollection.userInterfaceIdiom ?? UIDevice.current.userInterfaceIdiom
-        return idiom == .pad ? .all : Self.requested ?? .allButUpsideDown
+        return idiom == .pad ? .all : Self.playerMask ?? .allButUpsideDown
     }
 
-    private static var scene: UIWindowScene? {
-        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-            .first { $0.activationState == .foregroundActive && $0.keyWindow != nil }
+    static func enterLandscape(in scene: UIWindowScene) -> UIInterfaceOrientationMask? {
+        guard scene.traitCollection.userInterfaceIdiom == .phone else { return nil }
+        let before = currentOrientation(in: scene)
+        let origin: UIInterfaceOrientationMask
+        switch before {
+        case .landscapeLeft: origin = .landscapeLeft
+        case .landscapeRight: origin = .landscapeRight
+        default: origin = .portrait
+        }
+        apply(before.isLandscape ? origin : .landscapeRight, in: scene, restoring: false)
+        return origin
     }
 
-    static func rotate(to target: UIInterfaceOrientationMask, in scene: UIWindowScene) {
-        stopMotionObservation()
-        let generation = UUID()
-        requestID = generation
-        let previous = requested
-        if scene.traitCollection.userInterfaceIdiom == .phone { requested = target }
-        watchDeviceRotation()
+    static func restore(_ target: UIInterfaceOrientationMask, in scene: UIWindowScene) {
+        apply(target, in: scene, restoring: true)
+    }
+
+    private static func apply(_ target: UIInterfaceOrientationMask, in scene: UIWindowScene, restoring: Bool) {
+        let id = UUID()
+        requestID = id
+        playerMask = target
         refreshControllers(in: scene)
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: target)) { _ in
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: target)) { error in
             Task { @MainActor in
-                guard requestID == generation else { return }
-                stopMotionObservation()
-                requested = previous
-                watchDeviceRotation()
+                guard requestID == id else { return }
+                DownloadLog.write("更新播放方向失败：\(error.localizedDescription)", source: .playback, issue: true)
+                playerMask = nil
                 refreshControllers(in: scene)
             }
         }
-    }
-
-    private static func watchDeviceRotation() {
-        guard requested != nil, motionObserver == nil else { return }
-        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
-        let physical = UIDevice.current.orientation
-        startingOrientation = physical.isValidInterfaceOrientation ? physical : nil
-        motionObserver = NotificationCenter.default.addObserver(
-            forName: UIDevice.orientationDidChangeNotification, object: UIDevice.current, queue: .main
-        ) { _ in
-            Task { @MainActor in
-                guard motionObserver != nil else { return }
-                let physical = UIDevice.current.orientation
-                guard physical.isValidInterfaceOrientation else { return }
-                guard let startingOrientation else { Self.startingOrientation = physical; return }
-                guard physical != startingOrientation else { return }
-                requested = nil
-                stopMotionObservation()
-                if let scene { refreshControllers(in: scene) }
+        guard restoring else { return }
+        Task { @MainActor in
+            for _ in 0..<12 {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard requestID == id, playerMask != nil else { return }
+                let current = currentOrientation(in: scene)
+                if (target == .portrait && current == .portrait)
+                    || (target == .landscapeLeft && current == .landscapeLeft)
+                    || (target == .landscapeRight && current == .landscapeRight) { break }
             }
+            guard requestID == id else { return }
+            playerMask = nil
+            refreshControllers(in: scene)
         }
     }
 
-    private static func stopMotionObservation() {
-        guard let motionObserver else { return }
-        NotificationCenter.default.removeObserver(motionObserver)
-        Self.motionObserver = nil
-        startingOrientation = nil
-        UIDevice.current.endGeneratingDeviceOrientationNotifications()
+    private static func currentOrientation(in scene: UIWindowScene) -> UIInterfaceOrientation {
+        if #available(iOS 26, *) { return scene.effectiveGeometry.interfaceOrientation }
+        return scene.interfaceOrientation
     }
 
     private static func refreshControllers(in scene: UIWindowScene) {
-        guard let root = scene.keyWindow?.rootViewController else { return }
-        root.setNeedsUpdateOfSupportedInterfaceOrientations()
-        var controller = root
-        while let next = controller.presentedViewController { controller = next }
-        if controller !== root { controller.setNeedsUpdateOfSupportedInterfaceOrientations() }
+        var controller = scene.keyWindow?.rootViewController
+        while let current = controller {
+            current.setNeedsUpdateOfSupportedInterfaceOrientations()
+            controller = current.presentedViewController
+        }
     }
 }
 
@@ -82,40 +78,122 @@ struct MoviePlaybackRequest: Identifiable {
     var landscape = false
 }
 
-struct MoviePlayerPresenter: UIViewControllerRepresentable {
+struct MoviePlayerPresenter: ViewModifier {
     @Binding var request: MoviePlaybackRequest?
 
-    func makeUIViewController(context: Context) -> UIViewController { UIViewController() }
+    func body(content: Content) -> some View {
+        content.background {
+            MoviePresentationAnchor(request: $request)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+}
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+@MainActor
+private final class MoviePlaybackRotation {
+    private weak var scene: UIWindowScene?
+    private var original: UIInterfaceOrientationMask?
 
-    func updateUIViewController(_ anchor: UIViewController, context: Context) {
-        guard let request, context.coordinator.pending != request.id else { return }
-        let coordinator = context.coordinator
-        coordinator.pending = request.id
-        Task { @MainActor in
-            guard self.request?.id == request.id else { return }
-            self.request = nil
-            guard let window = anchor.view.window, let scene = window.windowScene,
-                  var presenter = window.rootViewController else { return }
-            while let presented = presenter.presentedViewController { presenter = presented }
-            guard !presenter.isBeingDismissed, !(presenter is AVPlayerViewController) else { return }
+    func enter(_ scene: UIWindowScene) {
+        guard original == nil else { return }
+        self.scene = scene
+        original = PlayerOrientationDelegate.enterLandscape(in: scene)
+    }
 
-            let controller = AVPlayerViewController()
-            let player = AVPlayer(url: request.url)
-            controller.player = player
-            controller.modalPresentationStyle = .fullScreen
-            presenter.present(controller, animated: true) {
-                if request.landscape {
-                    PlayerOrientationDelegate.rotate(to: .landscapeRight, in: scene)
-                }
-                player.play()
-            }
+    func restore() {
+        if let original, let scene { PlayerOrientationDelegate.restore(original, in: scene) }
+        original = nil
+        scene = nil
+    }
+}
+
+private struct MoviePresentationAnchor: UIViewControllerRepresentable {
+    @Binding var request: MoviePlaybackRequest?
+
+    func makeUIViewController(context: Context) -> MoviePresenterController { MoviePresenterController() }
+
+    func updateUIViewController(_ controller: MoviePresenterController, context: Context) {
+        controller.onDismiss = { id in
+            if request?.id == id { request = nil }
+        }
+        controller.desired = request
+        Task { @MainActor in controller.presentIfNeeded() }
+    }
+
+    static func dismantleUIViewController(_ controller: MoviePresenterController, coordinator: ()) {
+        controller.desired = nil
+        controller.dismissPlayer()
+    }
+}
+
+private final class MoviePresenterController: UIViewController, AVPlayerViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
+    var desired: MoviePlaybackRequest?
+    var onDismiss: ((UUID) -> Void)?
+
+    private let rotation = MoviePlaybackRotation()
+    private var activeID: UUID?
+    private var playback: AVPlayerViewController?
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        finishIfDismissed()
+        presentIfNeeded()
+    }
+
+    func presentIfNeeded() {
+        guard let request = desired, activeID == nil, let scene = viewIfLoaded?.window?.windowScene else { return }
+        var host: UIViewController = self
+        while let parent = host.parent { host = parent }
+        guard host.presentedViewController == nil else { return }
+
+        let controller = AVPlayerViewController()
+        controller.player = AVPlayer(url: request.url)
+        controller.delegate = self
+        controller.modalPresentationStyle = .fullScreen
+        activeID = request.id
+        playback = controller
+        host.present(controller, animated: true) { [weak self, weak controller] in
+            guard let self, let controller, playback === controller else { return }
+            if request.landscape { rotation.enter(scene) }
+            controller.player?.play()
+        }
+        controller.presentationController?.delegate = self
+    }
+
+    func dismissPlayer() {
+        guard let playback else { return }
+        playback.dismiss(animated: false) { [weak self] in self?.finish() }
+    }
+
+    func playerViewController(
+        _ playerViewController: AVPlayerViewController,
+        willEndFullScreenPresentationWithAnimationCoordinator coordinator: UIViewControllerTransitionCoordinator
+    ) {
+        coordinator.animate(alongsideTransition: nil) { [weak self] context in
+            if !context.isCancelled { self?.finishIfDismissed() }
         }
     }
 
-    final class Coordinator {
-        var pending: UUID?
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        finishIfDismissed()
+    }
+
+    private func finishIfDismissed() {
+        guard let playback,
+              playback.presentingViewController == nil || playback.isBeingDismissed else { return }
+        finish()
+    }
+
+    private func finish() {
+        guard let id = activeID else { return }
+        playback?.player?.pause()
+        playback?.player = nil
+        activeID = nil
+        playback = nil
+        if desired?.id == id { desired = nil }
+        rotation.restore()
+        onDismiss?(id)
     }
 }
 

@@ -12,29 +12,30 @@ struct FerrySourcesView: View {
     @State private var errorMessage: String?
     @State private var statusNote: String?
 
+    let isActive: Bool
+
     var body: some View {
-        NavigationStack {
-            List {
-                recommendedSection
-                importedSection
-                manualSection
-                if let errorMessage {
-                    Section {
-                        Text(errorMessage).font(.footnote).foregroundStyle(.red)
-                    }
+        List {
+            recommendedSection
+            importedSection
+            manualSection
+            if let errorMessage {
+                Section {
+                    Text(errorMessage).font(.footnote).foregroundStyle(.red)
                 }
             }
-            .navigationTitle("音源")
-            .toolbar {
+        }
+        .toolbar {
+            if isActive {
                 ToolbarItem(placement: .primaryAction) {
                     Button("全部检测") { store.measureLatencies() }
                         .disabled(store.sources.isEmpty)
                 }
             }
-            .filePickerHost(fileImporter)
-            .onChange(of: statusNote) { _ in
-                if let note = statusNote { ToastCenter.shared.show(note) }
-            }
+        }
+        .filePickerHost(fileImporter)
+        .onChange(of: statusNote) { _ in
+            if let note = statusNote { ToastCenter.shared.show(note) }
         }
     }
 

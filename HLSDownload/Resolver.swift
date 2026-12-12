@@ -26,8 +26,9 @@ struct MediaSource: Equatable, Sendable {
 
 enum CompleteMediaResponse {
     static func received(_ response: HTTPURLResponse, bytes: Int) -> Bool {
-        if response.statusCode == 200 { return bytes > 0 }
-        guard response.statusCode == 206, bytes > 0,
+        guard bytes > 0, response.mimeType?.lowercased() != "text/html" else { return false }
+        if response.statusCode == 200 { return true }
+        guard response.statusCode == 206,
               let range = response.value(forHTTPHeaderField: "Content-Range"), range.hasPrefix("bytes 0-") else {
             return false
         }

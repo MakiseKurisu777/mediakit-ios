@@ -1,16 +1,12 @@
 import SwiftUI
 
-/// Ferry 的根容器。放在 CodaCore 内是为了直接复用核心 API（它们都是 internal）。
-///
-/// 外层 App（MediaKit）把 Ferry 挂在自己的底部标签栏里，所以这里不能再带一层
-/// TabView，否则会出现两层标签栏。改用顶部分段控件切换四个页面，并且四个页面
-/// 同时保活，切走再切回时搜索结果、展开状态和输入内容都还在。
 public struct FerryRootView: View {
     @StateObject private var player = PlayerService.shared
     @StateObject private var account = AccountStore.shared
     @StateObject private var settings = SettingsManager.shared
     @StateObject private var toasts = ToastCenter.shared
     @State private var page: Page = .transfer
+    private let openAppSettings: (() -> Void)?
 
     private enum Page: String, CaseIterable, Identifiable {
         case transfer, tasks, sources, settings
@@ -27,30 +23,44 @@ public struct FerryRootView: View {
         }
     }
 
-    public init() {}
+    public init(openAppSettings: (() -> Void)? = nil) {
+        self.openAppSettings = openAppSettings
+    }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            Picker("Ferry 页面", selection: $page) {
-                ForEach(Page.allCases) { item in
-                    Text(item.title).tag(item)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .background(Color(.systemBackground))
-            Divider()
+
+        NavigationStack {
             ZStack {
-                FerryTransferView().modifier(PageVisibility(isVisible: page == .transfer))
-                FerryTasksView().modifier(PageVisibility(isVisible: page == .tasks))
-                FerrySourcesView().modifier(PageVisibility(isVisible: page == .sources))
+                FerryTransferView(isActive: page == .transfer)
+                    .modifier(PageVisibility(isVisible: page == .transfer))
+                FerryTasksView(isActive: page == .tasks)
+                    .modifier(PageVisibility(isVisible: page == .tasks))
+                FerrySourcesView(isActive: page == .sources)
+                    .modifier(PageVisibility(isVisible: page == .sources))
                 FerrySettingsView().modifier(PageVisibility(isVisible: page == .settings))
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                Picker("Ferry 页面", selection: $page) {
+                    ForEach(Page.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .padding(.bottom, 6)
+                .background(Color(uiColor: .systemGroupedBackground))
+            }
+            .navigationTitle("Ferry")
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                if let openAppSettings {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("设置", systemImage: "gearshape", action: openAppSettings)
+                            .accessibilityIdentifier("app.settings")
+                    }
+                }
+            }
         }
-        .background(Color(.systemGroupedBackground))
         .environmentObject(player)
         .environmentObject(account)
         .environmentObject(settings)

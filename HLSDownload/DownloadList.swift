@@ -15,8 +15,12 @@ struct DownloadHome: View {
                     page(in: folder)
                 }
         }
-        .fullScreenCover(item: $browser) { presentation in
+        .sheet(item: $browser) { presentation in
             BrowserScreen(tabs: tabs, library: library, folder: presentation.folder)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationContentInteraction(.scrolls)
+                .presentationSizing(.page)
         }
         .alert("下载", isPresented: Binding(get: { library.error != nil }, set: { if !$0 { library.error = nil } })) {
             Button("好", role: .cancel) { library.error = nil }
@@ -38,12 +42,9 @@ struct DownloadHome: View {
     private func openInBrowser(_ address: String, in folder: DownloadLibrary.Folder?) {
         let text = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        // 收藏面板正在关闭，等它收起后再弹出浏览器。
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            tabs.open()
-            tabs.active?.open(text)
-            browser = BrowserPresentation(folder: folder)
-        }
+        tabs.open()
+        tabs.active?.open(text)
+        browser = BrowserPresentation(folder: folder)
     }
 
     private struct BrowserPresentation: Identifiable {
@@ -60,12 +61,13 @@ private struct DownloadList: View {
     let openLink: (String) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @FocusState private var searchFocused: Bool
+    @FocusState private var editingLink: Bool
+    @FocusState private var searching: Bool
     @State private var filter = ""
     @State private var isEditing = false
     @State private var selection: Set<URL> = []
-    @State private var showPaste = false
     @State private var showBookmarks = false
+    @State private var bookmarkAction: BookmarkAction?
     @State private var pasteText = ""
     @State private var showCreateFolder = false
     @State private var folderName = ""
@@ -95,9 +97,12 @@ private struct DownloadList: View {
 
     var body: some View {
         List {
-            if !empty || !query.isEmpty {
-                searchField
-                    .listRowSeparator(.hidden)
+            if query.isEmpty && !isEditing { downloadActions }
+            if empty {
+                Section {
+                    emptyState
+                }
+                .listRowBackground(Color.clear)
             }
             if !downloads.isEmpty {
                 Section("下载任务") {
@@ -119,31 +124,29 @@ private struct DownloadList: View {
                 Section(folder == nil ? "已完成" : "视频") {
                     ForEach(completed) { movie in
                         movieRow(movie)
-                            .listRowBackground(selection.contains(movie.id) ? appTint.opacity(0.09) : Color.white)
+                            .listRowBackground(selection.contains(movie.id) ? appTint.opacity(0.09) : Palette.surface)
                             .accessibilityIdentifier("movie.\(movie.title)")
                             .task(id: movie) { await library.loadMetadata(for: movie) }
                     }
                 }
             }
         }
-        .listStyle(.plain)
-        .listSectionSpacing(.compact)
-        .scrollContentBackground(.hidden)
+        .listStyle(.insetGrouped)
         .scrollDismissesKeyboard(.interactively)
-        .background(Color.white)
-        .overlay {
-            if empty { emptyState }
+        .listSectionSpacing(18)
+        .contentMargins(.top, 6, for: .scrollContent)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            searchBar
+                .padding(.horizontal, 20)
+                .padding(.vertical, 8)
         }
         .navigationTitle(folder?.name ?? "下载")
         .navigationBarTitleDisplayMode(folder == nil ? .large : .inline)
         .toolbar { toolbar }
-        .sheet(isPresented: $showBookmarks) {
+        .sheet(isPresented: $showBookmarks, onDismiss: openBookmark) {
             BookmarkSheet(store: LinkBookmarkStore.shared,
-                          onPick: { url in openLink(url) },
-                          onParse: { url in
-                              pasteText = url
-                              DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { openPastedURL() }
-                          })
+                          onPick: { bookmarkAction = .browse($0) },
+                          onParse: { bookmarkAction = .parse($0) })
         }
         .sheet(item: $request) { StreamPicker(request: $0, library: library, queued: {}) }
         .sheet(item: $moveRequest) { request in
@@ -152,15 +155,8 @@ private struct DownloadList: View {
                 if selection.isEmpty, isEditing { setEditing(false) }
             }
         }
-        .background { MoviePlayerPresenter(request: $preview).allowsHitTesting(false) }
+        .modifier(MoviePlayerPresenter(request: $preview))
         .sheet(item: $details) { MovieDetails(movie: $0, library: library) }
-        .alert("添加 M3U8 链接", isPresented: $showPaste) {
-            TextField("https://…", text: $pasteText).keyboardType(.URL).textInputAutocapitalization(.never)
-            Button("解析") { openPastedURL() }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("粘贴视频的 HLS 播放列表地址。")
-        }
         .alert("新建文件夹", isPresented: $showCreateFolder) {
             TextField("文件夹名称", text: $folderName).accessibilityIdentifier("folder.name")
             Button("新建") {
@@ -205,27 +201,18 @@ private struct DownloadList: View {
                         .accessibilityIdentifier("downloads.select")
                 }
             }
-            ToolbarItem(placement: .topBarTrailing) {
-                if folder == nil {
-                    Menu("添加", systemImage: "plus") {
-                        Button("新建文件夹", systemImage: "folder.badge.plus") {
-                            folderName = ""
-                            showCreateFolder = true
-                        }
-                        Button("添加 M3U8 链接", systemImage: "link") { showPaste = true }
+            if folder == nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("新建文件夹", systemImage: "folder.badge.plus") {
+                        folderName = ""
+                        showCreateFolder = true
                     }
                     .accessibilityIdentifier("downloads.add")
-                } else {
-                    Button("添加 M3U8 链接", systemImage: "link.badge.plus") { showPaste = true }
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button("收藏的链接", systemImage: "bookmark") { showBookmarks = true }
                     .accessibilityIdentifier("downloads.bookmarks")
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("打开内置浏览器", systemImage: "safari", action: openBrowser)
-                    .accessibilityIdentifier("downloads.browser")
             }
         }
     }
@@ -233,46 +220,122 @@ private struct DownloadList: View {
     @ViewBuilder
     private var emptyState: some View {
         if !query.isEmpty {
-            ContentUnavailableView.search(text: query).allowsHitTesting(false)
+            ContentUnavailableView.search(text: query)
         } else {
-            ContentUnavailableView {
-                Label(folder == nil ? "还没有下载" : "文件夹是空的",
-                      systemImage: folder == nil ? "arrow.down.to.line" : "folder")
-            } actions: {
-                Button("打开浏览器", systemImage: "safari", action: openBrowser)
-                    .buttonStyle(.bordered)
+            ContentUnavailableView(folder == nil ? "还没有下载" : "文件夹是空的",
+                                   systemImage: folder == nil ? "arrow.down.to.line" : "folder")
+        }
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 10) {
+            if #available(iOS 26.0, *) {
+                searchField.glassEffect(.regular, in: .capsule)
+            } else {
+                searchField.background(.regularMaterial, in: Capsule())
+            }
+            if searching {
+                Button("取消") {
+                    filter = ""
+                    searching = false
+                }
+                .frame(minHeight: 44)
             }
         }
     }
 
     private var searchField: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(Color.secondary)
-                .accessibilityHidden(true)
+        HStack(spacing: 9) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
             TextField(folder == nil ? "搜索下载" : "搜索文件夹", text: $filter)
+                .textFieldStyle(.plain)
+                .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+                .focused($searching)
                 .submitLabel(.search)
-                .focused($searchFocused)
-                .onSubmit { searchFocused = false }
+                .onSubmit { searching = false }
                 .accessibilityIdentifier("downloads.search")
             if !filter.isEmpty {
-                Button {
-                    filter = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(Color.secondary)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("清除搜索")
+                Button("清除搜索", systemImage: "xmark.circle.fill") { filter = "" }
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 44, height: 44)
             }
         }
-        .padding(.leading, 12)
-        .padding(.trailing, filter.isEmpty ? 12 : 0)
-        .frame(minHeight: 44)
-        .background(fieldFill, in: RoundedRectangle(cornerRadius: 15))
+        .padding(.leading, 16)
+        .padding(.trailing, filter.isEmpty ? 16 : 2)
+        .frame(minHeight: 46)
+        .contentShape(Capsule())
+        .onTapGesture { searching = true }
+    }
+
+    private var downloadActions: some View {
+        Section {
+            VStack(spacing: 12) {
+                Button(action: openBrowser) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "safari")
+                            .font(.title3.weight(.semibold))
+                            .frame(width: 42, height: 42)
+                            .background(Palette.soft, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                        Text("打开浏览器").font(.headline)
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
+                    }
+                    .foregroundStyle(Palette.accent)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("downloads.browser")
+                HStack(spacing: 10) {
+                    Image(systemName: "link").foregroundStyle(.secondary).accessibilityHidden(true)
+                    TextField("输入 M3U8 链接", text: $pasteText)
+                        .textFieldStyle(.plain)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .focused($editingLink)
+                        .submitLabel(.go)
+                        .onSubmit(openPastedURL)
+                    Button("解析链接", systemImage: "arrow.right.circle.fill") {
+                        if pasteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            editingLink = true
+                        } else { openPastedURL() }
+                    }
+                    .labelStyle(.iconOnly)
+                    .font(.title2)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .buttonStyle(.borderless)
+                }
+                .padding(.leading, 14)
+                .padding(.trailing, 4)
+                .frame(minHeight: 50)
+                .background(Palette.field, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .padding(16)
+            .background(Palette.surface, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .listRowInsets(EdgeInsets())
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+        }
+    }
+
+    private enum BookmarkAction {
+        case browse(String)
+        case parse(String)
+    }
+
+    private func openBookmark() {
+        guard let action = bookmarkAction else { return }
+        bookmarkAction = nil
+        switch action {
+        case .browse(let address):
+            openLink(address)
+        case .parse(let address):
+            pasteText = address
+            openPastedURL()
+        }
     }
 
     private func folderRow(_ destination: DownloadLibrary.Folder) -> some View {
@@ -367,11 +430,11 @@ private struct DownloadList: View {
                         .font(.caption)
                         .foregroundStyle(Color.secondary)
                 }
-                taskStatus(entry)
+                VideoDownloadStatus(entry: entry)
                 if entry.canRetry {
-                    HStack {
-                        Button("重试") { library.retry(entry.id) }
-                        Button("移除") { library.dismiss(entry.id) }.foregroundStyle(Color.secondary)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 12) { endedTaskActions(entry) }
+                        VStack(alignment: .leading, spacing: 0) { endedTaskActions(entry) }
                     }
                     .buttonStyle(.borderless)
                     .font(.subheadline)
@@ -396,6 +459,20 @@ private struct DownloadList: View {
     }
 
     @ViewBuilder
+    private func endedTaskActions(_ entry: DownloadLibrary.Entry) -> some View {
+        Button {
+            library.retry(entry.id)
+        } label: {
+            Text("重试").frame(minWidth: 44, minHeight: 44)
+        }
+        Button {
+            library.dismiss(entry.id)
+        } label: {
+            Text("移除").foregroundStyle(.secondary).frame(minWidth: 44, minHeight: 44)
+        }
+    }
+
+    @ViewBuilder
     private func movieActions(_ movie: DownloadLibrary.Movie) -> some View {
         Button { details = movie } label: { Label("视频详情", systemImage: "info.circle") }
         if UIDevice.current.userInterfaceIdiom == .phone {
@@ -413,7 +490,7 @@ private struct DownloadList: View {
     }
 
     private func setEditing(_ enabled: Bool) {
-        searchFocused = false
+        editingLink = false
         withAnimation(reduceMotion ? nil : .default) {
             isEditing = enabled
             if !enabled { selection.removeAll() }
@@ -421,9 +498,10 @@ private struct DownloadList: View {
     }
 
     private func openPastedURL() {
-        guard let url = webURL(pasteText) else { library.error = HLSError.address.localizedDescription; return }
+        guard let url = webURL(pasteText.trimmingCharacters(in: .whitespacesAndNewlines)) else { library.error = HLSError.address.localizedDescription; return }
         let filename = url.deletingPathExtension().lastPathComponent
         let title = filename.isEmpty ? (url.host ?? "HLS 视频") : filename
+        editingLink = false
         request = StreamRequest(url: url, title: title, context: RequestContext(), folder: folder)
         pasteText = ""
     }
@@ -433,32 +511,42 @@ private struct DownloadList: View {
         let movies: [DownloadLibrary.Movie]
     }
 
-    @ViewBuilder
-    private func taskStatus(_ entry: DownloadLibrary.Entry) -> some View {
+}
+
+struct VideoDownloadStatus: View {
+    let entry: DownloadLibrary.Entry
+
+    var body: some View {
         Group {
             switch entry.state {
             case .queued: Text("等待下载")
-            case .preparing: Text("读取播放列表…")
+            case .preparing: Text("正在读取播放列表…")
             case .downloading(let complete, let total):
-                ProgressView(value: Double(complete), total: Double(max(total, 1)))
-                HStack {
-                    Text("\(complete) / \(total) 个分片")
-                    Spacer(minLength: 5)
-                    Text(entry.bytesPerSecond > 0
-                         ? ByteCountFormatter.string(fromByteCount: entry.bytesPerSecond, countStyle: .decimal) + "/s"
-                         : "0 KB/s")
-                }.monospacedDigit()
+                ProgressView(value: Double(complete), total: Double(max(total, 1))) {
+                    Text("正在下载")
+                } currentValueLabel: {
+                    if entry.bytesPerSecond > 0 {
+                        Text(ByteCountFormatter.string(fromByteCount: entry.bytesPerSecond, countStyle: .decimal) + "/s")
+                    } else {
+                        Text("\(complete) / \(total) 个分片")
+                    }
+                }
+                .accessibilityValue("\(complete) / \(total) 个分片")
             case .reconnecting(let complete, let total):
-                ProgressView(value: Double(complete), total: Double(max(total, 1)))
-                Text("正在重新连接 · 已保留 \(complete) / \(total) 个分片").monospacedDigit()
+                ProgressView(value: Double(complete), total: Double(max(total, 1))) {
+                    Text("正在重新连接")
+                } currentValueLabel: {
+                    Text("已保留 \(complete) / \(total) 个分片")
+                }
             case .merging: Text("正在合并 MP4…")
             case .cancelling: Text("正在取消…")
             case .cancelled: Text("已取消")
-            case .failed(let message): Text(message).foregroundStyle(.red)
+            case .failed(let message): Label(message, systemImage: "exclamationmark.circle").foregroundStyle(.red)
             }
-        }.font(.subheadline).foregroundStyle(.secondary)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
     }
-
 }
 
 private struct MoveMoviesSheet: View {

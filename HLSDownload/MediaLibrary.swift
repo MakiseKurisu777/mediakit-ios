@@ -80,6 +80,9 @@ private final class MediaRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         var redirect = request
         redirect.setValue(task.originalRequest?.value(forHTTPHeaderField: "Referer"), forHTTPHeaderField: "Referer")
         redirect.setValue(task.originalRequest?.value(forHTTPHeaderField: "Range"), forHTTPHeaderField: "Range")
+        if let agent = task.originalRequest?.value(forHTTPHeaderField: "User-Agent") {
+            redirect.setValue(agent, forHTTPHeaderField: "User-Agent")
+        }
         completionHandler(redirect)
     }
 }
@@ -144,8 +147,10 @@ enum MediaLibrary {
     private static let session = URLSession(configuration: .ephemeral, delegate: MediaRedirects(), delegateQueue: nil)
 
     private static func request(_ url: URL, referer: String?, useRange: Bool) -> URLRequest {
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 35)
+        let douyin = referer == SharePlatform.douyin.referer
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: douyin ? 12 : 35)
         request.setValue(referer, forHTTPHeaderField: "Referer")
+        if douyin && useRange { request.setValue(DouyinPublicResolver.userAgent, forHTTPHeaderField: "User-Agent") }
         if useRange { request.setValue("bytes=0-", forHTTPHeaderField: "Range") }
         return request
     }
@@ -161,8 +166,12 @@ enum MediaLibrary {
         let observer = DownloadProgress(onProgress: onProgress)
         let (file, response) = try await session.download(for: request(url, referer: referer, useRange: useRange), delegate: observer)
         let bytes = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        guard let http = response as? HTTPURLResponse, CompleteMediaResponse.received(http, bytes: bytes) else {
+        let http = response as? HTTPURLResponse
+        guard let http, CompleteMediaResponse.received(http, bytes: bytes) else {
             try? FileManager.default.removeItem(at: file)
+            let status = http.map { "HTTP \($0.statusCode)" } ?? "无 HTTP 响应"
+            DownloadLog.write("媒体响应不可用 \(url.host ?? "未知节点") · \(status) · \(bytes) 字节",
+                              source: .extraction, issue: true)
             throw ClipnestError.mediaUnavailable
         }
         return file
@@ -241,17 +250,32 @@ enum MediaLibrary {
         _ source: MediaSource, extension fileExtension: String, type: AVMediaType,
         onProgress: @escaping @Sendable (TransferProgress) -> Void
     ) async throws -> URL {
+        var unresolved = Set<String>()
         for url in source.urls {
             try Task.checkCancellation()
+            if let host = url.host, unresolved.contains(host) { continue }
             let destination = temporary(extension: fileExtension)
             do {
-                let file = try await localFile(url, referer: source.referer, useRange: source.referer == SharePlatform.bilibili.referer,
+                let douyin = source.referer == SharePlatform.douyin.referer && type == .video
+                let file: URL
+                do {
+                    file = try await localFile(url, referer: source.referer,
+                                               useRange: douyin || source.referer == SharePlatform.bilibili.referer,
                                                onProgress: onProgress)
+                } catch let error as URLError where douyin && [.cannotFindHost, .dnsLookupFailed].contains(error.code) {
+                    // 改 Range 无法修复域名解析。若失败的是重定向后的 CDN，仍允许原站返回其他地址。
+                    if let host = url.host, (error.failingURL ?? url).host == host { unresolved.insert(host) }
+                    throw error
+                } catch where douyin {
+                    try Task.checkCancellation()
+                    file = try await localFile(url, referer: source.referer, onProgress: onProgress)
+                }
                 defer { try? FileManager.default.removeItem(at: file) }
                 try FileManager.default.moveItem(at: file, to: destination)
                 let asset = AVURLAsset(url: destination)
                 let tracks = try await asset.loadTracks(withMediaType: type)
                 guard !tracks.isEmpty else {
+                    DownloadLog.write("媒体缺少可播放轨道 \(url.host ?? "本地文件")", source: .extraction, issue: true)
                     throw ClipnestError.mediaUnavailable
                 }
                 try Task.checkCancellation()
@@ -259,6 +283,9 @@ enum MediaLibrary {
             } catch {
                 try? FileManager.default.removeItem(at: destination)
                 try Task.checkCancellation()
+                let errorInfo = error as NSError
+                DownloadLog.write("媒体候选失败 \(url.host ?? "本地文件") · \(errorInfo.domain) \(errorInfo.code)",
+                                  source: .extraction, issue: true)
             }
         }
         throw ClipnestError.mediaUnavailable

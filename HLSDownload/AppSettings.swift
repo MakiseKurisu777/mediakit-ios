@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct AppSettingsButton: View {
@@ -38,6 +39,19 @@ struct AppSettings: View {
                     }
                     .accessibilityIdentifier("settings.resolver")
                 }
+
+                Section("诊断") {
+                    NavigationLink {
+                        DiagnosticLogView()
+                    } label: {
+                        Label("运行日志", systemImage: "doc.text.magnifyingglass")
+                    }
+                    .accessibilityIdentifier("settings.logs")
+                }
+
+                Section("关于") {
+                    LabeledContent("版本", value: versionLabel)
+                }
             }
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
@@ -49,6 +63,13 @@ struct AppSettings: View {
         }
         .interactiveDismissDisabled(library.backupInProgress)
     }
+    private var versionLabel: String {
+        let bundle = Bundle.main
+        let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
+        let build = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
+        return "\(version) (\(build))"
+    }
+
 }
 
 private struct BackupSettings: View {
@@ -373,5 +394,120 @@ private enum FerryData {
         } catch {
             return 0
         }
+    }
+}
+
+private struct DiagnosticLogView: View {
+    @State private var snapshot = DownloadLog.Snapshot()
+    @State private var limit = 128 * 1024
+    @State private var rowLimit = 150
+    @State private var onlyIssues = false
+    @State private var source: DownloadLog.Source?
+    @State private var confirmsClear = false
+    @State private var reloadID = UUID()
+
+    private var filtered: [DownloadLog.Entry] {
+        snapshot.entries.filter { (!onlyIssues || $0.isIssue) && (source == nil || $0.source == source) }
+    }
+
+    private var visible: [DownloadLog.Entry] { Array(filtered.suffix(rowLimit).reversed()) }
+
+    var body: some View {
+        List {
+            Section {
+                Picker("来源", selection: $source) {
+                    Text("全部模块").tag(nil as DownloadLog.Source?)
+                    ForEach(DownloadLog.Source.allCases, id: \.self) { module in
+                        Text(module.rawValue).tag(Optional(module))
+                    }
+                }
+                Toggle("仅显示异常", isOn: $onlyIssues)
+            } footer: {
+                Text(verbatim: summary)
+            }
+            Section {
+                if visible.isEmpty {
+                    ContentUnavailableView(
+                        onlyIssues ? "当前范围没有异常日志" : "暂无运行日志",
+                        systemImage: "doc.text"
+                    )
+                }
+                ForEach(visible) { entry in logRow(entry) }
+                if snapshot.hasEarlierBytes || visible.count < filtered.count {
+                    Button("加载更早的日志", systemImage: "clock.arrow.circlepath") {
+                        rowLimit += 150
+                        if snapshot.hasEarlierBytes { limit += 128 * 1024 }
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("运行日志")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu("日志操作", systemImage: "ellipsis") {
+                    ShareLink(item: DownloadLog.file) {
+                        Label("分享日志文件", systemImage: "square.and.arrow.up")
+                    }
+                    .disabled(snapshot.fileSize == 0)
+                    Button("复制当前列表", systemImage: "doc.on.doc") {
+                        UIPasteboard.general.string = visible.reversed().map(\.original).joined(separator: "\n")
+                    }
+                    .disabled(visible.isEmpty)
+                    Button("清空日志", systemImage: "trash", role: .destructive) { confirmsClear = true }
+                        .disabled(snapshot.fileSize == 0)
+                }
+            }
+        }
+        .confirmationDialog("清空运行日志？", isPresented: $confirmsClear, titleVisibility: .visible) {
+            Button("清空日志", role: .destructive) {
+                DownloadLog.clear()
+                reloadID = UUID()
+                snapshot = DownloadLog.Snapshot()
+            }
+        }
+        .task(id: limit) { await followLogs() }
+    }
+
+    private var summary: String {
+        let size = ByteCountFormatter.string(fromByteCount: Int64(clamping: snapshot.fileSize), countStyle: .file)
+        return "\(visible.count) 条 · \(size)"
+    }
+
+    private func logRow(_ entry: DownloadLog.Entry) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if let timestamp = entry.timestamp {
+                (Text(entry.source.rawValue) + Text(" · ") + Text(timestamp, format: .dateTime.month().day().hour().minute().second()))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            Label {
+                Text(entry.message).font(.subheadline).lineLimit(5)
+            } icon: {
+                Image(systemName: entry.isIssue ? "exclamationmark.circle" : "info.circle")
+                    .foregroundStyle(entry.isIssue ? Palette.failure : .secondary)
+            }
+            .accessibilityHint(entry.isIssue ? "异常" : "")
+        }
+        .padding(.vertical, 3)
+        .contextMenu {
+            Button("复制整条日志", systemImage: "doc.on.doc") { UIPasteboard.general.string = entry.original }
+        }
+    }
+
+    private func followLogs() async {
+        while !Task.isCancelled {
+            await load()
+            try? await Task.sleep(for: .seconds(3))
+        }
+    }
+
+    private func load() async {
+        let bytes = limit
+        let token = reloadID
+        let current = await Task.detached(priority: .utility) { DownloadLog.tail(bytes: bytes) }.value
+        guard !Task.isCancelled, bytes == limit, token == reloadID else { return }
+        if current != snapshot { snapshot = current }
     }
 }

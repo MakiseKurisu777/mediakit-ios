@@ -439,41 +439,6 @@ struct VideoCard: View {
     }
 }
 
-struct PlayerSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    let url: URL
-
-    var body: some View {
-        NavigationStack {
-            NativePlayer(url: url)
-                .background(.black)
-                .navigationTitle("视频预览")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) { Button("关闭") { dismiss() } }
-                }
-        }
-    }
-}
-
-private struct NativePlayer: UIViewControllerRepresentable {
-    let url: URL
-
-    func makeUIViewController(context: Context) -> AVPlayerViewController {
-        let viewController = AVPlayerViewController()
-        viewController.player = AVPlayer(url: url)
-        viewController.player?.play()
-        return viewController
-    }
-
-    func updateUIViewController(_ viewController: AVPlayerViewController, context: Context) {}
-
-    static func dismantleUIViewController(_ viewController: AVPlayerViewController, coordinator: ()) {
-        viewController.player?.pause()
-        viewController.player = nil
-    }
-}
-
 struct VideoInfo: View {
     @Environment(\.dismiss) private var dismiss
     let file: VideoFile

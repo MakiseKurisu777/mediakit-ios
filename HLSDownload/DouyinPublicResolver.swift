@@ -7,7 +7,7 @@ struct DouyinPublicResolver {
         return URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
     }()
     private static let visitor = VisitorCookie()
-    private static let userAgent = "Mozilla/5.0 (Linux; Android 11; SAMSUNG SM-G973U) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/14.2 Chrome/87.0.4280.141 Mobile Safari/537.36"
+    static let userAgent = "Mozilla/5.0 (Linux; Android 11; SAMSUNG SM-G973U) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/14.2 Chrome/87.0.4280.141 Mobile Safari/537.36"
     private static let documentAccept = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"
     private static let shareHosts: Set<String> = ["iesdouyin.com", "www.iesdouyin.com"]
     private static let longHosts: Set<String> = ["douyin.com", "www.douyin.com", "m.douyin.com"]
@@ -177,17 +177,37 @@ struct DouyinPublicResolver {
     }
 
     static func cleanVideo(_ candidates: [String]) -> MediaSource? {
-        let originals = candidates.compactMap { address -> String? in
-            guard var url = URLComponents(string: address) else { return nil }
-            let segments = url.path.split(separator: "/")
-            guard segments.contains("playwm") else { return address }
-            let hosts: Set<String> = ["aweme.snssdk.com", "www.douyin.com", "www.iesdouyin.com"]
-            guard let host = url.host, hosts.contains(host.lowercased()),
-                  url.path == "/aweme/v1/playwm/" || url.path == "/aweme/v1/playwm" else { return nil }
-            url.path = "/aweme/v1/play/"
-            return url.string
+        var preferred: [String] = []
+        var alternateHosts: [String] = []
+        var originalFallbacks: [String] = []
+        let playbackHosts: Set<String> = ["aweme.snssdk.com", "www.douyin.com", "www.iesdouyin.com"]
+        for address in candidates {
+            guard var url = URLComponents(string: address) else { continue }
+            if url.host?.lowercased() == "aweme.snssdk.com",
+               ["http", "https"].contains(url.scheme), url.port == nil, url.user == nil, url.password == nil,
+               ["/aweme/v1/playwm/", "/aweme/v1/playwm", "/aweme/v1/play/", "/aweme/v1/play"].contains(url.path),
+               url.queryItems?.contains(where: { $0.name == "video_id" && $0.value?.isEmpty == false }) == true {
+                // 分享页可能只给一个域名。保留原始编码，避免重新序列化查询参数。
+                var alternate = url
+                alternate.scheme = "https"
+                alternate.path = "/aweme/v1/play/"
+                for host in ["www.douyin.com", "www.iesdouyin.com"] {
+                    alternate.host = host
+                    if let address = alternate.string { alternateHosts.append(address) }
+                }
+            }
+            if url.path.split(separator: "/").contains("playwm") {
+                guard let host = url.host, playbackHosts.contains(host.lowercased()),
+                      url.path == "/aweme/v1/playwm/" || url.path == "/aweme/v1/playwm" else { continue }
+                url.path = "/aweme/v1/play/"
+                if let playback = url.string { preferred.append(playback) }
+                originalFallbacks.append(address)
+            } else {
+                preferred.append(address)
+            }
         }
-        return MediaSource.remote(originals)
+        // Keep the share page's original address available when the alternate endpoint fails.
+        return MediaSource.remote(preferred + alternateHosts + originalFallbacks)
     }
 
     private static func request(_ url: URL) -> URLRequest {

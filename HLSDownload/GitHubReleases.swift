@@ -333,8 +333,8 @@ enum GitHubService {
         }
     }
 
-    /// 探测全部节点后按真实吞吐排序。
-    static func rankedSources(for item: DownloadItem, force: Bool = false) async -> [URL] {
+    /// 探测可用节点并按吞吐与近期失败情况排序。
+    static func rankedSources(for item: DownloadItem, force: Bool = false) async -> [AssetSource] {
         await MirrorProbe.rank(for: item, force: force)
     }
 }
@@ -352,20 +352,21 @@ final class GitHubModel {
     struct Job: Identifiable {
         enum State: Equatable {
             case waiting
-            case running(Double, Int64, Int64, Int64)
+            case transferring(AssetTransferUpdate)
+            case cancelling
+            case cancelled
             case done(URL)
             case failed(String)
         }
 
         let id = UUID()
         let item: DownloadItem
+        let destination: URL
         var state: State = .waiting
-        var source: String?
-        var mode: String?
 
         var active: Bool {
             switch state {
-            case .waiting, .running: true
+            case .waiting, .transferring, .cancelling: true
             default: false
             }
         }
@@ -384,7 +385,7 @@ final class GitHubModel {
     private(set) var readmeHTML: String?
     private(set) var readmeLoading = false
     private var resolveTask: Task<Void, Never>?
-    @ObservationIgnored private var runners: [UUID: [AssetTask]] = [:]
+    @ObservationIgnored private var runners: [UUID: Task<Void, Never>] = [:]
 
     static var root: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -397,7 +398,9 @@ final class GitHubModel {
     }
 
     func job(for item: DownloadItem) -> Job? {
-        jobs.first { $0.item == item }
+        guard let link, let tag = selectedTag else { return nil }
+        let destination = Self.destination(for: item, link: link, tag: tag)
+        return jobs.first { $0.destination == destination }
     }
 
     func report(_ text: String, error: Bool = true) {
@@ -530,68 +533,72 @@ final class GitHubModel {
 
     // MARK: 下载
 
-    func download(_ item: DownloadItem, force: Bool = false) {
+    func download(_ item: DownloadItem) {
         guard let link, let tag = selectedTag else { return }
-        if let existing = job(for: item), existing.active { return }
-        jobs.removeAll { $0.item == item }
-        let job = Job(item: item)
+        start(item, destination: Self.destination(for: item, link: link, tag: tag), force: false)
+    }
+
+    func retry(_ job: Job) {
+        start(job.item, destination: job.destination, force: true)
+    }
+
+    private func start(_ item: DownloadItem, destination: URL, force: Bool) {
+        guard !jobs.contains(where: { $0.destination == destination && $0.active }) else { return }
+        jobs.removeAll { $0.destination == destination }
+        let job = Job(item: item, destination: destination)
         jobs.append(job)
         let id = job.id
-        let destination = Self.destination(for: item, link: link, tag: tag)
-        let mode = Self.modeName(size: item.size)
 
-        Task { [weak self] in
+        runners[id] = Task { [weak self] in
             guard let self else { return }
-            let sources = await GitHubService.rankedSources(for: item, force: force)
-            guard self.jobs.contains(where: { $0.id == id }) else { return }
-            let total = max(item.size, 1)
-            self.update(id) {
-                $0.source = sources.first?.host
-                $0.mode = mode
-                $0.state = .running(0, 0, total, 0)
-            }
-            let report: @Sendable (Int64, Int64, Double, String) -> Void = { received, expected, speed, host in
-                Task { @MainActor [weak self] in
-                    self?.update(id) { job in
-                        guard case .running = job.state else { return }
-                        let size = expected > 0 ? expected : total
-                        job.state = .running(Double(received) / Double(max(size, 1)), received, size, Int64(speed))
-                        if !host.isEmpty { job.source = host }
+            defer { runners[id] = nil }
+            do {
+                let small = item.size > 0 && item.size < Accelerator.chunkThreshold
+                let sources = small ? [] : await GitHubService.rankedSources(for: item, force: force)
+                try Task.checkCancellation()
+                let (updates, feed) = AsyncStream<AssetTransferUpdate>.makeStream(bufferingPolicy: .bufferingNewest(1))
+                async let result = Self.transfer(item, sources: sources, destination: destination, feed: feed,
+                                                 probeAfterFailure: small, force: force)
+                for await progress in updates {
+                    self.update(id) {
+                        if $0.state != .cancelling { $0.state = .transferring(progress) }
                     }
                 }
-            }
-            do {
-                let url = try await Accelerator.run(
-                    item: item,
-                    sources: sources,
-                    destination: destination,
-                    report: report,
-                    register: { tasks in
-                        Task { @MainActor [weak self] in self?.runners[id] = tasks }
-                    }
-                )
+
+                let url = try await result
                 self.update(id) { $0.state = .done(url) }
-                self.runners[id] = nil
-            } catch is CancellationError {
-                self.update(id) { $0.state = .failed("已取消") }
             } catch {
-                self.update(id) { $0.state = .failed(error.localizedDescription) }
+                let cancelled = Task.isCancelled || error is CancellationError
+                self.update(id) { $0.state = cancelled ? .cancelled : .failed(error.localizedDescription) }
+                if !cancelled {
+                    DownloadLog.write("下载失败 \(item.name)：\(error.localizedDescription)", issue: true)
+                }
             }
         }
     }
 
-    static func modeName(size: Int64) -> String {
-        size >= 150 * 1024 * 1024 ? "分块多源" : "多源竞速"
+    private nonisolated static func transfer(_ item: DownloadItem, sources: [AssetSource], destination: URL,
+                                             feed: AsyncStream<AssetTransferUpdate>.Continuation,
+                                             probeAfterFailure: Bool, force: Bool) async throws -> URL {
+        defer { feed.finish() }
+        let discover: AssetDiscovery = { known, round in
+            if probeAfterFailure && round == 0 {
+                return await GitHubService.rankedSources(for: item, force: force)
+            }
+            return await MirrorProbe.supplement(for: item, excluding: known, round: round)
+        }
+        return try await Accelerator.run(item: item, sources: sources, destination: destination,
+                                         discover: discover) { feed.yield($0) }
     }
 
     func cancel(_ id: UUID) {
-        runners[id]?.forEach { $0.cancel() }
-        runners[id] = nil
-        update(id) { $0.state = .failed("已取消") }
+        guard let runner = runners[id] else { return }
+        update(id) { $0.state = .cancelling }
+        runner.cancel()
     }
 
     func remove(_ id: UUID) {
-        jobs.removeAll { $0.id == id }
+        jobs.removeAll { $0.id == id && !$0.active }
     }
 
     private func update(_ id: UUID, _ change: (inout Job) -> Void) {

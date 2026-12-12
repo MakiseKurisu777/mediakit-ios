@@ -17,6 +17,102 @@ struct BrowserScreen: View {
     }
 }
 
+private struct BrowserDownloadStatus: View {
+    @ObservedObject var library: DownloadLibrary
+    @State private var showDownloads = false
+
+    private var entries: [DownloadLibrary.Entry] { library.entries.filter(\.startedInBrowser) }
+
+    var body: some View {
+        let entry = entries.first(where: { !$0.canRetry }) ?? entries.first
+        VStack(spacing: 0) {
+            if entry != nil || library.latestBrowserDownload != nil {
+                statusButton(entry)
+            }
+        }
+        .sheet(isPresented: $showDownloads) { downloads }
+    }
+
+    private func statusButton(_ entry: DownloadLibrary.Entry?) -> some View {
+        Button {
+            showDownloads = true
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.down.circle").imageScale(.large)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(entry?.title ?? library.latestBrowserDownload ?? "")
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
+                    if let entry {
+                        VideoDownloadStatus(entry: entry)
+                    } else {
+                        Label("已保存到视频库", systemImage: "checkmark.circle")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.up")
+                    .font(.footnote.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: 44)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(.bar)
+        .overlay(alignment: .top) { Divider().allowsHitTesting(false) }
+        .accessibilityHint("打开浏览器下载列表")
+        .accessibilityIdentifier("browser.downloadStatus")
+    }
+
+    private var downloads: some View {
+        NavigationStack {
+            List {
+                ForEach(entries) { entry in
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(entry.title).font(.headline)
+                        VideoDownloadStatus(entry: entry)
+                        if entry.canRetry {
+                            HStack(spacing: 16) {
+                                Button("重试") { library.retry(entry.id) }
+                                Button("移除记录") { library.dismiss(entry.id) }.foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.borderless)
+                        } else if case .cancelling = entry.state {
+                            EmptyView()
+                        } else {
+                            Button("取消下载") { library.cancel(entry.id) }.buttonStyle(.borderless)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+                if let title = library.latestBrowserDownload {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(title).font(.headline)
+                        Label("已保存到视频库", systemImage: "checkmark.circle")
+                            .foregroundStyle(.secondary)
+                        Button("移除记录") { library.dismissBrowserCompletion() }
+                            .buttonStyle(.borderless)
+                    }
+                }
+            }
+            .navigationTitle("浏览器下载")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { showDownloads = false } }
+            }
+            .overlay {
+                if entries.isEmpty && library.latestBrowserDownload == nil {
+                    ContentUnavailableView("暂无浏览器下载", systemImage: "arrow.down.circle")
+                }
+            }
+        }
+    }
+}
+
 struct BrowserTabScreen: View {
     @ObservedObject var browser: BrowserModel
     @ObservedObject var tabs: BrowserTabs
@@ -28,10 +124,8 @@ struct BrowserTabScreen: View {
     @State private var address = ""
     @State private var showCandidates = false
     @State private var showTabs = false
-    @State private var showAddress = false
     @State private var selected: StreamRequest?
     @State private var pending = false
-    @State private var returnToDownloads = false
     @State private var reports: [URL: CandidateReport] = [:]
     @State private var comparing = false
     @State private var probed: Set<URL> = []
@@ -41,14 +135,14 @@ struct BrowserTabScreen: View {
             let wide = UIDevice.current.userInterfaceIdiom == .pad && geometry.size.width >= 740
             VStack(spacing: 0) {
                 if wide { wideToolbar }
-                webpage.frame(maxWidth: .infinity, maxHeight: .infinity)
-                if !wide {
-                    if browser.toolbarCollapsed {
-                        collapsedToolbar
-                    } else {
-                        compactToolbar
+                webpage
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        VStack(spacing: 4) {
+                            BrowserDownloadStatus(library: library)
+                            if !wide { compactToolbar }
+                        }
                     }
-                }
             }
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: browser.toolbarCollapsed)
             .navigationTitle("浏览器")
@@ -63,19 +157,22 @@ struct BrowserTabScreen: View {
         .alert("浏览器", isPresented: Binding(get: { browser.error != nil }, set: { if !$0 { browser.error = nil } })) {
             Button("好", role: .cancel) { browser.error = nil }
         } message: { Text(browser.error ?? "") }
-        .sheet(isPresented: $showAddress) { addressEditor }
+        .onChange(of: browser.displayedAddress, initial: true) { _, current in
+            if !editingAddress { address = current }
+        }
+        .onChange(of: editingAddress) { _, nowEditing in
+            if nowEditing { browser.setToolbarCollapsed(false) }
+        }
         .onChange(of: browser.candidates) { _, values in
             let current = Set(values.map(\.url))
             reports = reports.filter { current.contains($0.key) }
             probed.formIntersection(current)
         }
+
         .sheet(isPresented: $showCandidates, onDismiss: {
             pending = false
             comparing = false
-            if returnToDownloads {
-                returnToDownloads = false
-                close()
-            }
+            selected = nil
         }) { candidates }
         .sheet(isPresented: $showTabs) { BrowserTabList(tabs: tabs) }
     }
@@ -84,17 +181,11 @@ struct BrowserTabScreen: View {
         WebSurface(browser: browser)
             .overlay {
                 if browser.displayedAddress.isEmpty {
-                    Color.white.overlay {
-                        VStack(spacing: 13) {
-                            Image(systemName: "safari")
-                                .font(.system(size: 39, weight: .light))
-                                .foregroundStyle(.tertiary)
-                            Text("打开视频网页").font(.title3.bold())
-                            Button("输入网址", action: editAddress).buttonStyle(.borderedProminent)
-                        }
-                        .padding(24)
-                        .multilineTextAlignment(.center)
-                    }
+
+                    ContentUnavailableView("打开视频网页", systemImage: "safari")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Palette.surface)
+
                 }
             }
             .overlay(alignment: .top) {
@@ -105,36 +196,33 @@ struct BrowserTabScreen: View {
     }
 
     private var compactToolbar: some View {
-        HStack(spacing: 4) {
-            browserButton("chevron.left", title: "网页后退") { browser.view.goBack() }
-                .disabled(!browser.canGoBack)
-            addressButton
-            downloadButton
-            actionsMenu
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(Color.white)
-        .overlay(alignment: .top) { Divider().allowsHitTesting(false) }
-        .transition(.opacity)
-    }
-
-    private var collapsedToolbar: some View {
-        Button { browser.setToolbarCollapsed(false) } label: {
-            HStack(spacing: 6) {
-                Text(browser.view.url?.host ?? "浏览器").lineLimit(1)
-                Image(systemName: "chevron.up").font(.caption2.weight(.semibold))
+        let controls = HStack(spacing: 4) {
+            if !editingAddress, !browser.toolbarCollapsed {
+                browserButton("chevron.left", title: "网页后退") { browser.view.goBack() }
+                    .disabled(!browser.canGoBack)
             }
-            .font(.footnote.weight(.medium))
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .contentShape(Rectangle())
+            addressField
+            if editingAddress {
+                Button("取消", action: cancelAddressEditing)
+                    .frame(minWidth: 44, minHeight: 44)
+            } else if !browser.toolbarCollapsed {
+                downloadButton
+                actionsMenu
+            }
         }
-        .buttonStyle(PressFeedback())
-        .accessibilityLabel("显示浏览器工具栏")
-        .background(Color.white)
-        .overlay(alignment: .top) { Divider().allowsHitTesting(false) }
-        .transition(.opacity)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+
+        return Group {
+            if #available(iOS 26, *) {
+                controls.glassEffect(.regular, in: .capsule)
+            } else {
+                controls.background(.regularMaterial, in: Capsule())
+                    .overlay { Capsule().strokeBorder(Color(uiColor: .separator).opacity(0.35)).allowsHitTesting(false) }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.bottom, 8)
     }
 
     private var wideToolbar: some View {
@@ -146,7 +234,12 @@ struct BrowserTabScreen: View {
                     .frame(minHeight: 44)
                 browserButton("chevron.left", title: "后退") { browser.view.goBack() }.disabled(!browser.canGoBack)
                 browserButton("chevron.right", title: "前进") { browser.view.goForward() }.disabled(!browser.canGoForward)
-                addressButton
+                addressField
+                    .background(.thinMaterial, in: Capsule())
+                if editingAddress {
+                    Button("取消", action: cancelAddressEditing)
+                        .frame(minWidth: 44, minHeight: 44)
+                }
                 browserButton(browser.loading ? "xmark" : "arrow.clockwise",
                               title: browser.loading ? "停止加载" : "刷新", action: reload)
                 downloadButton
@@ -169,35 +262,45 @@ struct BrowserTabScreen: View {
                         .onAppear { proxy.scrollTo(browser.id, anchor: .center) }
                 }
                 browserButton("plus", title: "新建标签页") { tabs.open() }
+                    .accessibilityIdentifier("browser.newTab")
             }
             .padding(.horizontal, 17)
             .padding(.bottom, 2)
             Divider()
-        }.background(Color.white)
+        }.background(.bar)
     }
 
     private var closeButton: some View {
         Button("完成", action: close)
-            .accessibilityLabel("关闭浏览器")
+            .accessibilityLabel("收起浏览器")
+            .accessibilityHint("返回下载页并保留标签页")
             .accessibilityIdentifier("browser.close")
     }
 
-    private var addressButton: some View {
-        Button(action: editAddress) {
-            HStack(spacing: 7) {
-                Image(systemName: "globe").foregroundStyle(.secondary)
-                Text(browser.view.url?.host ?? "输入网址").foregroundStyle(.primary).lineLimit(1)
-                Spacer(minLength: 0)
+    private var addressField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "globe")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            TextField("输入网址", text: $address)
+                .keyboardType(.URL)
+                .submitLabel(.go)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .focused($editingAddress)
+                .onSubmit(openAddress)
+                .accessibilityIdentifier("browser.address")
+                .accessibilityLabel("网页地址")
+            if editingAddress, !address.isEmpty {
+                Button("清除网址", systemImage: "xmark.circle.fill") { address = "" }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .frame(minWidth: 44, minHeight: 44)
             }
-            .font(.subheadline.weight(.medium))
-            .padding(.horizontal, 12)
-            .frame(minHeight: 44)
-            .background(fieldFill, in: Capsule())
         }
-        .buttonStyle(PressFeedback())
-        .accessibilityLabel("编辑网页地址")
-        .accessibilityValue(browser.view.url?.host ?? "")
-        .accessibilityIdentifier("browser.address")
+        .padding(.leading, 12)
+        .padding(.trailing, editingAddress && !address.isEmpty ? 0 : 12)
+        .frame(minHeight: 44)
     }
 
     private var downloadButton: some View {
@@ -215,6 +318,7 @@ struct BrowserTabScreen: View {
         }
         .buttonStyle(PressFeedback())
         .accessibilityLabel("发现的 HLS 资源")
+        .accessibilityIdentifier("browser.candidates")
         .accessibilityValue("\(browser.candidates.count) 条")
     }
 
@@ -224,6 +328,7 @@ struct BrowserTabScreen: View {
                 Label("标签页（\(tabs.tabs.count)）", systemImage: "square.on.square")
             }
             Button { tabs.open() } label: { Label("新建标签页", systemImage: "plus") }
+                .accessibilityIdentifier("browser.newTab")
             Divider()
             Button { browser.view.goForward() } label: { Label("前进", systemImage: "chevron.right") }
                 .disabled(!browser.canGoForward)
@@ -245,41 +350,6 @@ struct BrowserTabScreen: View {
             .accessibilityLabel("浏览器更多操作")
     }
 
-    private var addressEditor: some View {
-        NavigationStack {
-            HStack(spacing: 8) {
-                Image(systemName: "globe").foregroundStyle(.secondary)
-                TextField("输入视频网页地址", text: $address)
-                    .keyboardType(.URL).submitLabel(.go)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .focused($editingAddress)
-                    .onSubmit { openAddress() }
-                    .accessibilityLabel("网页地址")
-                if !address.isEmpty {
-                    Button { address = "" } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                    }.buttonStyle(PressFeedback()).accessibilityLabel("清除网址")
-                }
-            }
-            .padding(.horizontal, 13).frame(minHeight: 48)
-            .background(fieldFill, in: Capsule())
-            .padding(16)
-            .frame(maxWidth: 680, maxHeight: .infinity, alignment: .top)
-            .navigationTitle("网页地址")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { showAddress = false } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("前往", action: openAddress)
-                        .disabled(address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-        }
-        .presentationDetents([.medium, .large])
-        .task { editingAddress = true }
-        .tint(appTint)
-    }
-
     private func browserGlyph(_ name: String) -> some View {
         Image(systemName: name)
             .font(.system(size: 17, weight: .semibold))
@@ -292,9 +362,9 @@ struct BrowserTabScreen: View {
             .buttonStyle(PressFeedback()).accessibilityLabel(title)
     }
 
-    private func editAddress() {
+    private func cancelAddressEditing() {
+        editingAddress = false
         address = browser.displayedAddress
-        showAddress = true
     }
 
     private func reload() {
@@ -329,9 +399,16 @@ struct BrowserTabScreen: View {
                             }.frame(maxWidth: .infinity, alignment: .leading)
                         }.disabled(pending)
                     }
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
-                    .background(Color.white)
+                    .listStyle(.insetGrouped)
+                }
+            }
+            .navigationDestination(isPresented: Binding(
+                get: { selected != nil },
+                set: { if !$0 { selected = nil } }
+            )) {
+                if let selected {
+                    StreamPicker(request: selected, library: library, startedInBrowser: true,
+                                 inExistingNavigation: true) { showCandidates = false }
                 }
             }
             .navigationTitle("发现的视频")
@@ -351,18 +428,13 @@ struct BrowserTabScreen: View {
         .tint(appTint)
         .task(id: browser.candidates.map(\.url)) { await scanCandidates() }
         .task(id: comparing) { if comparing { await compareQuality() } }
-        .sheet(item: $selected) { request in
-            StreamPicker(request: request, library: library) {
-                returnToDownloads = true
-                showCandidates = false
-            }
-        }
     }
 
     private func openAddress() {
+        let destination = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !destination.isEmpty else { return }
         editingAddress = false
-        showAddress = false
-        browser.open(address)
+        browser.open(destination)
     }
 
     private func pick(_ candidate: Candidate) {
@@ -430,8 +502,10 @@ struct BrowserTabScreen: View {
     private func scanCandidates() async {
         let queue = browser.candidates.filter { reports[$0.url] == nil }
         guard !queue.isEmpty else { return }
+        let started = ContinuousClock.now
         let base = await browser.context()
         let downloader = library.downloader
+        var available = 0
         await withTaskGroup(of: CandidateReport.self) { group in
             var next = queue.makeIterator()
             for _ in 0..<min(3, queue.count) {
@@ -441,12 +515,18 @@ struct BrowserTabScreen: View {
             }
             for await report in group {
                 guard !Task.isCancelled else { group.cancelAll(); return }
+                if report.entry != nil { available += 1 }
                 if browser.candidates.contains(where: { $0.url == report.url }) { reports[report.url] = report }
                 if let candidate = next.next() {
                     group.addTask { await CandidateReport.load(candidate, base: base, downloader: downloader) }
                 }
             }
         }
+        guard !Task.isCancelled else { return }
+        let elapsed = started.duration(to: .now)
+        let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+        DownloadLog.write("浏览器视频扫描 \(queue.count) 个来源 · \(available) 个可读 · \(String(format: "%.1f", seconds)) 秒",
+                          source: .download, issue: available == 0)
     }
 }
 
