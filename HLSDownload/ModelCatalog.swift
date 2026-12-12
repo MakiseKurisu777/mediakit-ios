@@ -1,8 +1,8 @@
 import Foundation
 
 enum ImageKind: String, CaseIterable, Identifiable {
-    case photo = "现实照片"
     case anime = "动漫插画"
+    case photo = "现实照片"
 
     var id: Self { self }
     var models: [UpscaleModel] { UpscaleModel.allCases.filter { $0.kind == self } }
@@ -26,8 +26,8 @@ enum UpscaleModel: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .photoDetail: "照片细节"
         case .photoFast: "照片快速"
-        case .animeDetail: "动漫线条"
-        case .animeFast: "动漫快速"
+        case .animeDetail: "插画精细"
+        case .animeFast: "动画快速"
         }
     }
 
@@ -42,8 +42,8 @@ enum UpscaleModel: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .photoDetail: "适合风景、建筑与日常照片"
         case .photoFast: "适合快速处理大图或先看效果"
-        case .animeDetail: "适合动漫壁纸、漫画和插画"
-        case .animeFast: "适合色块分明的动画截图"
+        case .animeDetail: "细线、发丝、漫画网点和复杂纹理"
+        case .animeFast: "动画截图、平涂和大面积色块"
         }
     }
 
@@ -92,5 +92,30 @@ struct OutputPlan {
             height: max(1, Int((Double(original.height) * ratio).rounded()))
         )
         return effective.scaled(by: scale.rawValue)
+    }
+}
+
+// 相邻窗口均分重叠区。首尾窗口利用完整外沿，避免裁出相同的 256 像素窗口。
+struct TileSpan {
+    static let size = 256
+    let origin: Int
+    let start: Int
+    let end: Int
+    let fade: Int
+
+    static func axis(_ length: Int, model: UpscaleModel) -> [Self] {
+        let margin = model == .animeFast ? 24 : 32
+        let stride = size - 2 * margin
+        let distance = max(0, length - size)
+        let intervals = (distance + stride - 1) / stride
+        guard intervals > 0 else { return [Self(origin: 0, start: 0, end: length, fade: 0)] }
+        let radius = model.kind == .anime ? 4 : 0
+        func position(_ i: Int) -> Int { i * distance / intervals }
+        return (0...intervals).map { i in
+            let origin = position(i)
+            let left = i == 0 ? 0 : (position(i - 1) + size + origin) / 2 - radius
+            let right = i == intervals ? length : (origin + size + position(i + 1)) / 2 + radius
+            return Self(origin: origin, start: left, end: right, fade: i == 0 ? 0 : 2 * radius)
+        }
     }
 }

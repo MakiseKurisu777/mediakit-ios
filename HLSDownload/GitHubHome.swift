@@ -1,7 +1,6 @@
 import SwiftUI
 import ZIPFoundation
 import UIKit
-import UniformTypeIdentifiers
 import WebKit
 
 struct GitHubHome: View {
@@ -696,7 +695,8 @@ private struct IPAInstallSheet: View {
     let request: IPAInstallRequest
     @Environment(\.dismiss) private var dismiss
     @State private var metadata: IPAApplicationMetadata?
-    @State private var openToken: UUID?
+    @State private var handoff = DocumentHandoff()
+    @State private var showShare = false
     @State private var error: String?
 
     var body: some View {
@@ -716,18 +716,38 @@ private struct IPAInstallSheet: View {
                     if let id = metadata?.bundleID { LabeledContent("App 标识", value: id) }
                 }
                 Section {
-                    Button("发送 IPA 到其他 App", systemImage: "square.and.arrow.up") { openToken = UUID() }
-                        .accessibilityIdentifier("ipa.shareLocalFile")
-                    ShareLink(item: request.file) {
-                        Label("保存或分享文件", systemImage: "folder")
+                    Button("用其他 App 打开", systemImage: "square.and.arrow.up") {
+                        guard PackageImport.readable(request.file) else {
+                            error = "文件已移动或无法读取，请重新下载。"
+                            return
+                        }
+                        if !handoff.present(request.file) { showShare = true }
                     }
+                    .background(DocumentAnchor(handoff: handoff))
+                    .accessibilityIdentifier("ipa.shareLocalFile")
+                    Button("系统分享或保存到文件", systemImage: "folder") {
+                        if PackageImport.readable(request.file) { showShare = true }
+                        else { error = "文件已移动或无法读取，请重新下载。" }
+                    }
+                } header: {
+                    Text("本机文件")
                 } footer: {
-                    Text("在系统面板中选择全能签，签名后安装。")
+                    Text("选择全能签，直接传送已下载的安装包。")
                 }
                 Section {
-                    Button("在全能签中打开下载链接", systemImage: "arrow.up.forward.app", action: openSigner)
+                    Button("在全能签中选取本机文件", systemImage: "doc.badge.plus") {
+                        openSigner(PackageImport.picker)
+                    }
+                    .accessibilityIdentifier("ipa.signerPicker")
                 } footer: {
-                    Text("全能签会重新下载此版本。")
+                    Text("如果列表里没有全能签，在选择器中前往「我的 \(UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone") → MediaKit → GitHub → \(request.file.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent) → \(request.file.deletingLastPathComponent().lastPathComponent)」。")
+                }
+                Section {
+                    Button("让全能签重新下载并导入", systemImage: "arrow.down.circle") {
+                        openSigner(PackageImport.remote(request.source))
+                    }
+                } footer: {
+                    Text("仅在需要重新下载时使用。全能签会访问原始 GitHub 链接。")
                 }
             }
             .listStyle(.insetGrouped)
@@ -736,12 +756,7 @@ private struct IPAInstallSheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
             }
-            .background {
-                OpenPackageInApp(file: request.file, token: openToken) {
-                    error = "系统无法读取此文件。可以重新下载后再发送。"
-                }
-                .allowsHitTesting(false)
-            }
+            .sheet(isPresented: $showShare) { ShareSheet(url: request.file) }
             .alert("无法打开", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
                 Button("好", role: .cancel) { error = nil }
             } message: { Text(error ?? "") }
@@ -753,68 +768,74 @@ private struct IPAInstallSheet: View {
         }
     }
 
-    private func openSigner() {
-        var components = URLComponents()
-        components.scheme = "nsk-sign"
-        components.host = "web"
-        components.queryItems = [URLQueryItem(name: "url", value: request.source.absoluteString)]
-        guard let link = components.url else { return }
+    private func openSigner(_ link: URL?) {
+        guard let link else { error = "下载链接无效。"; return }
         UIApplication.shared.open(link) { opened in
-            if !opened { error = "此设备没有响应全能签链接。可以尝试发送已下载的 IPA。" }
+            DownloadLog.write("全能签导入入口" + (opened ? "已唤起" : "未响应"), issue: !opened)
+            if !opened { error = "无法唤起全能签，请检查安装状态或使用「用其他 App 打开」。" }
         }
     }
 }
 
-private struct OpenPackageInApp: UIViewControllerRepresentable {
-    let file: URL
-    let token: UUID?
-    let onUnavailable: () -> Void
+// 全能签官方 API 仅接受 HTTP(S) 下载地址。本机文档交给 iOS 授予读取权限。
+enum PackageImport {
+    static let picker = URL(string: "nsk-sign://import")
 
-    func makeUIViewController(context: Context) -> UIViewController { UIViewController() }
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func updateUIViewController(_ anchor: UIViewController, context: Context) {
-        guard let token, context.coordinator.token != token else { return }
-        let coordinator = context.coordinator
-        coordinator.token = token
-        Task { @MainActor in
-            guard let view = anchor.viewIfLoaded, view.window != nil,
-                  let provider = IPAFileProvider.make(for: file) else {
-                onUnavailable()
-                return
-            }
-            let activity = UIActivityViewController(activityItemsConfiguration: UIActivityItemsConfiguration(itemProviders: [provider]))
-            activity.popoverPresentationController?.sourceView = view
-            activity.popoverPresentationController?.sourceRect = CGRect(
-                x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1
-            )
-            anchor.present(activity, animated: true)
-        }
+    static func readable(_ file: URL) -> Bool {
+        guard file.isFileURL, ["ipa", "tipa"].contains(file.pathExtension.lowercased()),
+              let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true, (values.fileSize ?? 0) > 0 else { return false }
+        return FileManager.default.isReadableFile(atPath: file.path)
     }
 
-    final class Coordinator {
-        var token: UUID?
+    static func remote(_ source: URL) -> URL? {
+        guard ["http", "https"].contains(source.scheme?.lowercased()),
+              source.host?.isEmpty == false, source.user == nil, source.password == nil,
+              let encoded = source.absoluteString.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~"))) else { return nil }
+        return URL(string: "nsk-sign://import?url=" + encoded)
     }
 }
 
-enum IPAFileProvider {
-    static func make(for file: URL) -> NSItemProvider? {
-        guard file.isFileURL, FileManager.default.isReadableFile(atPath: file.path),
-              let provider = NSItemProvider(contentsOf: file) else { return nil }
-        provider.suggestedName = file.lastPathComponent
-        // Advertise a local file to document handlers and give share extensions readable copies.
-        if !provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-            provider.registerObject(file as NSURL, visibility: .all)
+@MainActor
+private final class DocumentHandoff: NSObject, UIDocumentInteractionControllerDelegate {
+    weak var anchor: UIView?
+    private var controller: UIDocumentInteractionController?
+
+    func present(_ file: URL) -> Bool {
+        guard let anchor, anchor.window != nil else {
+            DownloadLog.write("IPA 打开方式无法显示，转系统分享", issue: true)
+            return false
         }
-        let type = file.pathExtension.lowercased()
-        for identifier in ["nsk-sign.nuosike.sign.\(type)", "com.apple.itunes.ipa", UTType.data.identifier] {
-            if provider.registeredTypeIdentifiers.contains(identifier) { continue }
-            provider.registerFileRepresentation(forTypeIdentifier: identifier,
-                                                fileOptions: [], visibility: .all) { completion in
-                completion(file, false, nil)
-                return nil
-            }
-        }
-        return provider
+        let document = UIDocumentInteractionController(url: file)
+        document.delegate = self
+        controller = document
+        // 保留真实文件 URL，由系统推断文档类型，不添加签名工具的私有类型。
+        let opened = document.presentOpenInMenu(from: anchor.bounds, in: anchor, animated: true)
+        DownloadLog.write("IPA 打开方式 · 类型 \(document.uti ?? "未知") · " + (opened ? "已显示" : "转系统分享"), issue: !opened)
+        if !opened { controller = nil }
+        return opened
     }
+
+    nonisolated func documentInteractionController(_ controller: UIDocumentInteractionController,
+                                       willBeginSendingToApplication application: String?) {
+        DownloadLog.write("IPA 开始交给 " + (application ?? "外部 App"))
+    }
+
+    nonisolated func documentInteractionController(_ controller: UIDocumentInteractionController,
+                                       didEndSendingToApplication application: String?) {
+        DownloadLog.write("IPA 系统交接结束 · " + (application ?? "外部 App"))
+    }
+}
+
+private struct DocumentAnchor: UIViewRepresentable {
+    let handoff: DocumentHandoff
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        handoff.anchor = view
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) { handoff.anchor = view }
 }

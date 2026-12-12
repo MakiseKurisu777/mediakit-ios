@@ -23,8 +23,9 @@ private struct PickedFile: Transferable {
 @Observable
 @MainActor
 final class Workspace {
-    var kind: ImageKind = .photo
-    var model: UpscaleModel = .photoDetail
+    var kind: ImageKind = .anime
+    var model: UpscaleModel = .animeDetail
+    var refine = false
     var scale: Magnification = .two
     var photo: ImportedPhoto?
     var result: UpscaleResult?
@@ -82,6 +83,7 @@ final class Workspace {
         guard let photo, plan?.canEnlarge == true, !busy else { return }
         let model = model
         let scale = scale
+        let refine = refine && model == .animeDetail
         let upscaler = upscaler
         let id = UUID()
         let updateProgress: @Sendable (Double) -> Void = { [weak self] progress in
@@ -100,7 +102,7 @@ final class Workspace {
                 self?.runID = nil
             }
             do {
-                let result = try await upscaler.run(photo: photo, variant: model, scale: scale, progress: updateProgress)
+                let result = try await upscaler.run(photo: photo, variant: model, scale: scale, refine: refine, progress: updateProgress)
                 try Task.checkCancellation()
                 self?.result = result
                 self?.saved = false

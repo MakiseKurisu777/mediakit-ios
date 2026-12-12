@@ -29,7 +29,7 @@ struct WorkspaceView: View {
                         }
                     } else {
                         emptyWorkspace
-
+                        controls
                     }
                 }
                 .frame(maxWidth: wide ? 1_240 : 620)
@@ -103,6 +103,7 @@ struct WorkspaceView: View {
                 }
                 ComparisonView(photo: photo, result: workspace.result, split: $split)
                     .frame(height: height)
+                    .onTapGesture(count: 2) { showFullPreview = true }
                     .background(StillupStyle.canvas, in: RoundedRectangle(cornerRadius: 12))
                 ComparisonLabels(photo: photo, result: workspace.result)
                 if let result = workspace.result { exportRow(result) }
@@ -120,14 +121,22 @@ struct WorkspaceView: View {
             .pickerStyle(.segmented)
             .disabled(workspace.busy)
 
-            VStack(spacing: 0) {
-                ForEach(Array(workspace.kind.models.enumerated()), id: \.element.id) { index, model in
-                    if index > 0 { Divider() }
-                    modelRow(model)
-                }
+            VStack(spacing: 8) {
+                ForEach(workspace.kind.models) { model in modelRow(model) }
             }
             .disabled(workspace.busy)
-
+            if workspace.model == .animeDetail {
+                Toggle(isOn: $workspace.refine) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("双向增强").font(.subheadline.weight(.semibold))
+                        Text("融合原图和镜像的预测，减轻线条方向差异。推理次数翻倍。")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .tint(appTint)
+                .disabled(workspace.busy)
+            }
             Divider()
 
             HStack {
@@ -160,7 +169,7 @@ struct WorkspaceView: View {
 
             if let fraction = workspace.fraction {
                 progressRow(fraction)
-            } else {
+            } else if workspace.photo != nil {
                 Button { workspace.start() } label: {
                     Label("开始超分", systemImage: "sparkles")
                         .font(.body.weight(.semibold))
@@ -187,14 +196,17 @@ struct WorkspaceView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 4)
-                if selected {
-                    Image(systemName: "checkmark")
-                        .foregroundStyle(appTint)
-                        .accessibilityHidden(true)
-                }
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(selected ? appTint : Color.secondary)
+                    .accessibilityHidden(true)
             }
             .frame(minHeight: 44)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(selected ? Palette.soft : Palette.field, in: RoundedRectangle(cornerRadius: 14))
+            .overlay {
+                if selected { RoundedRectangle(cornerRadius: 14).stroke(appTint.opacity(0.6), lineWidth: 1) }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

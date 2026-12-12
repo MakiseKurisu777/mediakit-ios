@@ -46,6 +46,7 @@ struct UpscaleResult: Sendable {
     let size: Pixels
     let preview: CGImage
     let model: UpscaleModel
+    var refined = false
 }
 
 enum ImageFiles {
