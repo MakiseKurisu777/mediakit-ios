@@ -133,7 +133,7 @@ private final class MoviePresenterController: UIViewController, AVPlayerViewCont
 
     private let rotation = MoviePlaybackRotation()
     private var activeID: UUID?
-    private var playback: AVPlayerViewController?
+    private var playback: UIViewController?
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
@@ -146,12 +146,47 @@ private final class MoviePresenterController: UIViewController, AVPlayerViewCont
         var host: UIViewController = self
         while let parent = host.parent { host = parent }
         guard host.presentedViewController == nil else { return }
+        activeID = request.id
 
+        guard FrameInterpolationPreference.isEnabled else {
+            presentSystem(request, host: host, scene: scene)
+            return
+        }
+        if #available(iOS 26.0, *) {
+            guard FrameInterpolationSupport.isAvailable else {
+                presentSystem(request, host: host, scene: scene)
+                return
+            }
+            Task { @MainActor [weak self, weak host] in
+                let eligible = await FrameInterpolationSupport.isEligible(url: request.url)
+                guard let self, let host else { return }
+                guard self.activeID == request.id, self.desired?.id == request.id, host.presentedViewController == nil else {
+                    if self.activeID == request.id {
+                        self.activeID = nil
+                        self.presentIfNeeded()
+                    }
+                    return
+                }
+                if eligible {
+                    if #available(iOS 26.0, *) {
+                        self.presentInterpolated(request, host: host, scene: scene)
+                    } else {
+                        self.presentSystem(request, host: host, scene: scene)
+                    }
+                } else {
+                    self.presentSystem(request, host: host, scene: scene)
+                }
+            }
+        } else {
+            presentSystem(request, host: host, scene: scene)
+        }
+    }
+
+    private func presentSystem(_ request: MoviePlaybackRequest, host: UIViewController, scene: UIWindowScene) {
         let controller = AVPlayerViewController()
         controller.player = AVPlayer(url: request.url)
         controller.delegate = self
         controller.modalPresentationStyle = .fullScreen
-        activeID = request.id
         playback = controller
         host.present(controller, animated: true) { [weak self, weak controller] in
             guard let self, let controller, playback === controller else { return }
@@ -161,9 +196,22 @@ private final class MoviePresenterController: UIViewController, AVPlayerViewCont
         controller.presentationController?.delegate = self
     }
 
-    func dismissPlayer() {
+    @available(iOS 26.0, *)
+    private func presentInterpolated(_ request: MoviePlaybackRequest, host: UIViewController, scene: UIWindowScene) {
+        let controller = InterpolatedMoviePlayerController(url: request.url)
+        controller.onClose = { [weak self] in self?.dismissPlayer(animated: true) }
+        controller.modalPresentationStyle = .fullScreen
+        playback = controller
+        host.present(controller, animated: true) { [weak self, weak controller] in
+            guard let self, let controller, playback === controller else { return }
+            if request.landscape { rotation.enter(scene) }
+            controller.startPlayback()
+        }
+    }
+
+    func dismissPlayer(animated: Bool = false) {
         guard let playback else { return }
-        playback.dismiss(animated: false) { [weak self] in self?.finish() }
+        playback.dismiss(animated: animated) { [weak self] in self?.finish() }
     }
 
     func playerViewController(
@@ -187,8 +235,10 @@ private final class MoviePresenterController: UIViewController, AVPlayerViewCont
 
     private func finish() {
         guard let id = activeID else { return }
-        playback?.player?.pause()
-        playback?.player = nil
+        if let system = playback as? AVPlayerViewController {
+            system.player?.pause()
+            system.player = nil
+        }
         activeID = nil
         playback = nil
         if desired?.id == id { desired = nil }

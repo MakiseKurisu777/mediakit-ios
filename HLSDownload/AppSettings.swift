@@ -15,6 +15,7 @@ struct AppSettings: View {
     @ObservedObject var library: DownloadLibrary
     @Environment(\.dismiss) private var dismiss
     @AppStorage(ResolverConnection.preferenceKey) private var resolverAddress = ""
+    @AppStorage(FrameInterpolationPreference.key) private var frameInterpolation = true
 
     var body: some View {
         NavigationStack {
@@ -26,6 +27,14 @@ struct AppSettings: View {
                         Label("备份与恢复", systemImage: "externaldrive")
                     }
                     .accessibilityIdentifier("settings.backups")
+                }
+                Section {
+                    Toggle("实时补帧", isOn: $frameInterpolation)
+                        .accessibilityIdentifier("settings.frameInterpolation")
+                } header: {
+                    Text("播放")
+                } footer: {
+                    Text("播放视频时用低延迟插帧提升流畅度（约 2 倍帧率）。需要 iOS 26 及以上，仅支持 50 fps 以下的 SDR 视频；HDR、高帧率或旧系统自动使用系统播放器。补帧播放器暂不支持画中画、投屏和隔空播放。")
                 }
                 Section("提取") {
                     NavigationLink {
