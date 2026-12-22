@@ -1,0 +1,8 @@
+/Build/
+.DS_Store
+xcuserdata/
+*.xcuserstate
+
+.build/
+HLSDownload/Models/*.mlmodelc/
+MediaKit.xcodeproj/project.xcworkspace/

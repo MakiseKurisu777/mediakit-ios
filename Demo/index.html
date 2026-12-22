@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HLS 测试视频</title>
+<style>
+  :root { color-scheme: light dark; font: 17px/1.5 system-ui, sans-serif; }
+  body { max-width: 650px; margin: 36px auto; padding: 0 18px; }
+  h1 { font-size: 1.7rem; }
+  video { display: block; width: 100%; aspect-ratio: 16/9; background: black; border-radius: 12px; }
+  button { font: inherit; padding: 7px 12px; margin: 8px 5px 8px 0; }
+</style>
+<h1>HLS 测试视频</h1>
+<p>选择一个样本，再点击播放器的播放按钮。样本包含测试画面和短音频。</p>
+<video controls playsinline preload="none">
+  <source src="ts/index.m3u8" type="application/vnd.apple.mpegurl">
+</video>
+<p>
+  <button type="button" data-src="ts/index.m3u8">TS 音画合一</button>
+  <button type="button" data-src="split/master.m3u8">fMP4 独立音轨</button>
+  <button type="button" data-src="range/video.m3u8">fMP4 字节范围</button>
+  <button type="button" data-src="/playlist">无后缀的播放列表</button>
+</p>
+<script>
+  const video = document.querySelector("video");
+  for (const button of document.querySelectorAll("button[data-src]")) {
+    button.addEventListener("click", () => {
+      const src = button.dataset.src;
+      fetch(src).catch(() => {});
+      video.src = src;
+      video.play().catch(() => {});
+    });
+  }
+</script>
+</html>
