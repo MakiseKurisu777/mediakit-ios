@@ -419,14 +419,6 @@ final class FrameInterpolator: FrameInterpolationEngineProtocol {
 
     func prepare(width: Int, height: Int) async -> Result<FrameInterpolationPreparation, FrameInterpolationFallbackReason> {
         guard width > 0, height > 0 else { return .failure(.configurationUnavailable) }
-        if let maxDimension = VTLowLatencyFrameInterpolationConfiguration.maximumDimension(forSpatialScaleFactor: 1),
-           max(width, height) > maxDimension {
-            return .failure(.resolutionTooLarge(width: width, height: height))
-        }
-        if let maxPixels = VTLowLatencyFrameInterpolationConfiguration.maximumPixelCount(forSpatialScaleFactor: 1),
-           width * height > maxPixels {
-            return .failure(.resolutionTooLarge(width: width, height: height))
-        }
         guard let configuration = VTLowLatencyFrameInterpolationConfiguration(
             frameWidth: width,
             frameHeight: height,
@@ -509,7 +501,7 @@ final class FrameInterpolator: FrameInterpolationEngineProtocol {
         }
         guard queryTime.isValid, queryTime.seconds.isFinite else { return }
         guard output.hasNewPixelBuffer(forItemTime: queryTime) else { return }
-        var displayTime = kCMTimeInvalid
+        var displayTime = CMTime.invalid
         guard let pixelBuffer = output.copyPixelBuffer(forItemTime: queryTime, itemTimeForDisplay: &displayTime) else { return }
         let pts = (displayTime.isValid && displayTime.seconds.isFinite) ? displayTime : queryTime
         guard let sampleBuffer = try? CMSampleBuffer.makeVideoSampleBuffer(from: pixelBuffer, itemTime: pts) else { return }
