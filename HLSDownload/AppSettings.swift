@@ -15,6 +15,8 @@ struct AppSettings: View {
     @ObservedObject var library: DownloadLibrary
     @Environment(\.dismiss) private var dismiss
     @AppStorage(ResolverConnection.preferenceKey) private var resolverAddress = ""
+    @AppStorage(FrameInterpolationPreference.key) private var frameInterpolation = true
+    @StateObject private var interpolationDiagnostics = FrameInterpolationDiagnostics.shared
 
     var body: some View {
         NavigationStack {
@@ -26,6 +28,21 @@ struct AppSettings: View {
                         Label("备份与恢复", systemImage: "externaldrive")
                     }
                     .accessibilityIdentifier("settings.backups")
+                }
+                Section {
+                    Toggle("实时补帧", isOn: $frameInterpolation)
+                        .accessibilityIdentifier("settings.frameInterpolation")
+                    LabeledContent("设备支持", value: FrameInterpolationSupport.deviceSupportLabel)
+                    NavigationLink {
+                        FrameInterpolationDiagnosticView()
+                    } label: {
+                        LabeledContent("补帧诊断", value: interpolationDiagnostics.hasRecord ? "查看上次结果" : "暂无记录")
+                    }
+                    .accessibilityIdentifier("settings.frameInterpolationDiagnostics")
+                } header: {
+                    Text("播放")
+                } footer: {
+                    Text("播放时优先实时补帧（约 2 倍帧率），顶部状态胶囊会一直显示实际状态：补帧运行中、未补帧原因或补帧失败。需要 iOS 26 及以上，仅支持 50 fps 以下、1080p 以内的 SDR 视频；HDR、高帧率、超过 1080p 或旧系统会使用原片播放并显示原因。画中画、投屏和字幕可在播放器右上角「⋯ → 用系统播放器打开」。")
                 }
                 Section("提取") {
                     NavigationLink {
@@ -70,6 +87,41 @@ struct AppSettings: View {
         return "\(version) (\(build))"
     }
 
+}
+
+private struct FrameInterpolationDiagnosticView: View {
+    @StateObject private var diagnostics = FrameInterpolationDiagnostics.shared
+    @AppStorage(FrameInterpolationPreference.key) private var frameInterpolation = true
+
+    var body: some View {
+        List {
+            Section("本机支持") {
+                LabeledContent("系统", value: FrameInterpolationSupport.systemLabel)
+                LabeledContent("补帧能力", value: FrameInterpolationSupport.deviceSupportLabel)
+                LabeledContent("补帧开关", value: frameInterpolation ? "已开启" : "已关闭")
+            }
+            Section("上次播放状态") {
+                if diagnostics.lastSummary.isEmpty {
+                    Text("还没有播放记录。播放一次视频后，这里会显示补帧引擎状态、源帧率、分辨率、插帧数和丢帧统计。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text(diagnostics.lastSummary)
+                        .font(.system(.footnote, design: .monospaced))
+                        .textSelection(.enabled)
+                }
+            }
+            if !diagnostics.lastSummary.isEmpty {
+                Section {
+                    Button("清除记录", role: .destructive) {
+                        diagnostics.clear()
+                    }
+                }
+            }
+        }
+        .navigationTitle("补帧诊断")
+        .navigationBarTitleDisplayMode(.inline)
+    }
 }
 
 private struct BackupSettings: View {

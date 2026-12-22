@@ -144,6 +144,8 @@
         100000000000000000000036 = {isa = PBXBuildFile; productRef = 800000000000000000000002; };
         200000000000000000000034 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupArchive.swift; sourceTree = "<group>"; };
         200000000000000000000035 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSettings.swift; sourceTree = "<group>"; };
+        100000000000000000000038 = {isa = PBXBuildFile; fileRef = 200000000000000000000036; };
+        200000000000000000000036 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FrameInterpolationPlayer.swift; sourceTree = "<group>"; };
 
         800000000000000000000001 = {
             isa = XCRemoteSwiftPackageReference;
@@ -206,6 +208,7 @@
                 200000000000000000000033,
                 200000000000000000000034,
                 200000000000000000000035,
+                200000000000000000000036,
                 F00000000000000000000001,
                 F00000000000000000000002,
                 F00000000000000000000005,
@@ -261,6 +264,7 @@
                 100000000000000000000033,
                 100000000000000000000034,
                 100000000000000000000035,
+                100000000000000000000038,
                 F00000000000000000000003,
                 F00000000000000000000004,
                 F00000000000000000000006,
