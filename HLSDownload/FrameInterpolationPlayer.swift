@@ -1607,7 +1607,7 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
             enterFailedNative(reason: .runtimeFailed(message))
         case .resolutionUnsupported(let width, let height):
             guard interpolator != nil else { return }
-            enterNativePolicyFallback(reason: .resolutionTooLarge(width: width, height: height))
+            enterNativePolicyFallback(.resolutionTooLarge(width: width, height: height))
         case .rendererNeedsFlush:
             guard interpolator != nil else { return }
             handleRendererNeedsReset()
