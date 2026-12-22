@@ -25,17 +25,22 @@ enum BackupChecks {
         let creating = Progress(totalUnitCount: 0)
         let links = Data("[{\"url\":\"https://example.test/a.m3u8\"}]".utf8)
         let favorites = Data("[{\"owner\":\"octo\",\"repo\":\"kit\"}]".utf8)
-        let ferryDefaults = Data("<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict/></plist>".utf8)
-        let ferryHistory = Data("[{\"id\":\"1\"}]".utf8)
-        let ferrySources = Data("{\"sources\":[]}".utf8)
         let item = try BackupArchive.create(in: external, library: library, resolverAddress: address,
                                            linkBookmarks: links, gitHubFavorites: favorites,
-                                           ferryDefaults: ferryDefaults, ferryHistory: ferryHistory,
-                                           ferrySources: ferrySources, progress: creating)
+                                           progress: creating)
         let zip = external.appendingPathComponent(item.name)
         let listed = try BackupArchive.list(in: external)
         precondition(listed.map(\.name) == [item.name] && item.bytes > original.count)
         precondition(creating.fractionCompleted == 1)
+
+        // Verify fresh backups, then emulate a combined 1.8.0 archive.
+        do {
+            let archive = try Archive(url: zip, accessMode: .update)
+            for path in ["Settings/FerryDefaults.plist", "Ferry/ferry-history.json", "Ferry/CustomSources.json"] {
+                precondition(archive[path] == nil)
+                try archive.addEntry(with: path, type: .file, uncompressedSize: Int64(2)) { _, _ in Data("[]".utf8) }
+            }
+        }
 
         // Simulate a new application container while the exported ZIP remains available.
         try manager.removeItem(at: library.deletingLastPathComponent())
@@ -44,8 +49,6 @@ enum BackupChecks {
         let fresh = try BackupArchive.restore(from: zip, library: library, progress: restoring)
         precondition(fresh.copied == 2 && fresh.alreadyPresent == 0 && fresh.resolverAddress == address)
         precondition(fresh.linkBookmarks == links && fresh.gitHubFavorites == favorites)
-        precondition(fresh.ferryDefaults == ferryDefaults && fresh.ferryHistory == ferryHistory
-                     && fresh.ferrySources == ferrySources)
         precondition(restoring.fractionCompleted == 1)
         let restoredVideo = try Data(contentsOf: movie)
         let restoredChild = try Data(contentsOf: archived)

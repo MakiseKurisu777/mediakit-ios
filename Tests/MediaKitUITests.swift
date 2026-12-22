@@ -94,7 +94,8 @@ final class MediaKitUITests: XCTestCase {
         capture("Downloads", app)
 
         if UIDevice.current.userInterfaceIdiom == .phone {
-            XCTAssertEqual(app.tabBars.firstMatch.buttons.count, 5)
+            XCTAssertEqual(app.tabBars.firstMatch.buttons.count, 4)
+            XCTAssertFalse(app.tabBars.buttons["Ferry"].exists)
             XCTAssertLessThan(downloads.frame.midX, extract.frame.midX)
             XCTAssertLessThan(extract.frame.midX, upscale.frame.midX)
             XCTAssertGreaterThan(downloads.frame.midY, app.frame.midY)

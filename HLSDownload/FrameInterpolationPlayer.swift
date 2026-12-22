@@ -83,7 +83,7 @@ enum FrameInterpolationFallbackReason: Error, Equatable {
         case .frameRateUnavailable: return "无法识别视频帧率"
         case .frameRateTooHigh(let fps): return String(format: "源帧率为 %.2f fps，补帧仅支持 50 fps 以下", fps)
         case .hdr(let description): return "检测到 \(description)，补帧仅支持 SDR 视频"
-        case .resolutionTooLarge(let width, let height): return "分辨率 \(width)×\(height) 超出设备补帧上限"
+        case .resolutionTooLarge(let width, let height): return "分辨率 \(width)×\(height) 超过低延迟补帧的 1080p 上限，已使用原片播放"
         case .unsupportedPixelFormat: return "当前设备的补帧处理器不支持视频像素格式"
         case .configurationUnavailable: return "无法创建补帧配置或像素缓冲池"
         case .sessionStartFailed(let message): return "补帧会话启动失败：\(message)"
@@ -205,6 +205,7 @@ struct FrameInterpolationStatus: Equatable {
 enum FrameInterpolationEngineEvent {
     case stats(FrameInterpolationStats)
     case runtimeFailure(String)
+    case resolutionUnsupported(width: Int, height: Int)
     case rendererNeedsFlush
 }
 
@@ -612,9 +613,21 @@ final class FrameInterpolator: FrameInterpolationEngineProtocol {
             notifyStats(force: true)
             if stats.consecutiveFailures >= 3 {
                 stats.consecutiveFailures = 0
-                onEvent?(.runtimeFailure(error.localizedDescription))
+                let w = Int(configuredSize.width)
+                let h = Int(configuredSize.height)
+                if w * h > 1920 * 1080 || Self.isUnsupportedResolutionError(error) {
+                    onEvent?(.resolutionUnsupported(width: w, height: h))
+                } else {
+                    onEvent?(.runtimeFailure(error.localizedDescription))
+                }
             }
         }
+    }
+
+    private static func isUnsupportedResolutionError(_ error: Error) -> Bool {
+        let ns = error as NSError
+        if ns.domain == "VTFrameProcessorErrorDomain" && ns.code == -19730 { return true }
+        return ns.localizedDescription.lowercased().contains("processor is not initialized")
     }
 
     private func notifyStats(force: Bool = false) {
@@ -1416,6 +1429,9 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
         if !FrameInterpolationSupport.isAvailable { return .deviceUnsupported }
         if !(info.nominalFrameRate > 0) { return .frameRateUnavailable }
         if info.nominalFrameRate >= 50 { return .frameRateTooHigh(info.nominalFrameRate) }
+        if max(info.width, info.height) > 1920 || info.width * info.height > 1920 * 1080 {
+            return .resolutionTooLarge(width: info.width, height: info.height)
+        }
         if let hdr = info.hdrDescription { return .hdr(hdr) }
         return nil
     }
@@ -1589,6 +1605,9 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
         case .runtimeFailure(let message):
             guard interpolator != nil else { return }
             enterFailedNative(reason: .runtimeFailed(message))
+        case .resolutionUnsupported(let width, let height):
+            guard interpolator != nil else { return }
+            enterNativePolicyFallback(.resolutionTooLarge(width: width, height: height))
         case .rendererNeedsFlush:
             guard interpolator != nil else { return }
             handleRendererNeedsReset()

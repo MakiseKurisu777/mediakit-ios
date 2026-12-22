@@ -15,9 +15,6 @@ enum BackupArchive {
         var resolverAddress: String?
         var linkBookmarks: Data?
         var gitHubFavorites: Data?
-        var ferryDefaults: Data?
-        var ferryHistory: Data?
-        var ferrySources: Data?
     }
 
     private struct Manifest: Codable {
@@ -47,17 +44,13 @@ enum BackupArchive {
     private static let linkBookmarksEntry = settingsPath + "LinkBookmarks.json"
     private static let gitHubFavoritesEntry = settingsPath + "GitHubFavorites.json"
     private static let settingsLimit = 4 * 1024 * 1024
-    private static let ferryPath = "Ferry/"
-    private static let ferryDefaultsEntry = settingsPath + "FerryDefaults.plist"
-    private static let ferryHistoryEntry = ferryPath + "ferry-history.json"
-    private static let ferrySourcesEntry = ferryPath + "CustomSources.json"
-    private static let ferryLimit = 64 * 1024 * 1024
+    // MediaKit 1.8.0 and earlier could include these files. Never extract them.
+    private static let legacyEntries: Set<String> = [
+        "Settings/FerryDefaults.plist", "Ferry/ferry-history.json", "Ferry/CustomSources.json"
+    ]
     private static let payloadLimits: [String: Int] = [
         linkBookmarksEntry: settingsLimit,
         gitHubFavoritesEntry: settingsLimit,
-        ferryDefaultsEntry: ferryLimit,
-        ferryHistoryEntry: ferryLimit,
-        ferrySourcesEntry: ferryLimit,
     ]
     private static let fileKeys: Set<URLResourceKey> = [
         .isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey
@@ -65,7 +58,6 @@ enum BackupArchive {
 
     static func create(in folder: URL, library: URL, resolverAddress: String?,
                        linkBookmarks: Data? = nil, gitHubFavorites: Data? = nil,
-                       ferryDefaults: Data? = nil, ferryHistory: Data? = nil, ferrySources: Data? = nil,
                        progress: Progress) throws -> Item {
         try coordinated(folder, write: true) { folder in
             try requireExternal(folder)
@@ -77,7 +69,6 @@ enum BackupArchive {
             defer { try? manager.removeItem(at: temporary) }
             try makeZip(at: temporary, library: library, resolverAddress: resolverAddress,
                         linkBookmarks: linkBookmarks, gitHubFavorites: gitHubFavorites,
-                        ferryDefaults: ferryDefaults, ferryHistory: ferryHistory, ferrySources: ferrySources,
                         progress: progress)
             try manager.moveItem(at: temporary, to: destination)
             return try item(at: destination)
@@ -111,7 +102,6 @@ enum BackupArchive {
 
     static func makeZip(at destination: URL, library: URL, resolverAddress: String?,
                         linkBookmarks: Data? = nil, gitHubFavorites: Data? = nil,
-                        ferryDefaults: Data? = nil, ferryHistory: Data? = nil, ferrySources: Data? = nil,
                         progress: Progress) throws {
         try requireLibrary(library)
         var sources: [(url: URL, path: String, bytes: Int)] = []
@@ -133,9 +123,6 @@ enum BackupArchive {
         var settings: [(path: String, data: Data)] = []
         if let linkBookmarks { settings.append((linkBookmarksEntry, linkBookmarks)) }
         if let gitHubFavorites { settings.append((gitHubFavoritesEntry, gitHubFavorites)) }
-        if let ferryDefaults { settings.append((ferryDefaultsEntry, ferryDefaults)) }
-        if let ferryHistory { settings.append((ferryHistoryEntry, ferryHistory)) }
-        if let ferrySources { settings.append((ferrySourcesEntry, ferrySources)) }
         var settingsBytes = 0
         for entry in settings { settingsBytes += entry.data.count }
 
@@ -199,13 +186,17 @@ enum BackupArchive {
         progress.totalUnitCount = max(1, bytes + 1)
         var linkBookmarks: Data?
         var gitHubFavorites: Data?
-        var ferryDefaults: Data?
-        var ferryHistory: Data?
-        var ferrySources: Data?
         for entry in all {
             let path = entry.path.hasSuffix("/") ? String(entry.path.dropLast()) : entry.path
             guard names.insert(path.precomposedStringWithCanonicalMapping).inserted else { throw Issue.invalidArchive }
             if path == manifestPath { continue }
+            if legacyEntries.contains(path) {
+                guard entry.type == .file, entry.uncompressedSize <= 64 * 1024 * 1024 else {
+                    throw Issue.invalidArchive
+                }
+                progress.completedUnitCount += max(1, Int64(entry.uncompressedSize))
+                continue
+            }
             if let limit = payloadLimits[path] {
                 guard entry.type == .file, let size = Int64(exactly: entry.uncompressedSize),
                       size <= Int64(limit) else { throw Issue.invalidArchive }
@@ -218,9 +209,7 @@ enum BackupArchive {
                 switch path {
                 case linkBookmarksEntry: linkBookmarks = payload
                 case gitHubFavoritesEntry: gitHubFavorites = payload
-                case ferryDefaultsEntry: ferryDefaults = payload
-                case ferryHistoryEntry: ferryHistory = payload
-                default: ferrySources = payload
+                default: throw Issue.invalidArchive
                 }
                 continue
             }
@@ -248,9 +237,6 @@ enum BackupArchive {
         var result = try merge(stage, into: library, resolverAddress: manifest.resolverAddress)
         result.linkBookmarks = linkBookmarks
         result.gitHubFavorites = gitHubFavorites
-        result.ferryDefaults = ferryDefaults
-        result.ferryHistory = ferryHistory
-        result.ferrySources = ferrySources
         progress.completedUnitCount = progress.totalUnitCount
         return result
     }

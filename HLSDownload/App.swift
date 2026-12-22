@@ -1,5 +1,4 @@
 import SwiftUI
-import CodaCore
 
 @main
 struct MediaKitApp: App {
@@ -21,7 +20,7 @@ private struct ToolBoxView: View {
     let library: DownloadLibrary
 
     private enum Tool: Int, CaseIterable {
-        case downloads, extract, upscale, github, ferry
+        case downloads, extract, upscale, github
 
         var title: LocalizedStringKey {
             switch self {
@@ -29,7 +28,6 @@ private struct ToolBoxView: View {
             case .extract: "提取"
             case .upscale: "超分"
             case .github: "GitHub"
-            case .ferry: "Ferry"
             }
         }
 
@@ -39,7 +37,6 @@ private struct ToolBoxView: View {
             case .extract: "photo.on.rectangle"
             case .upscale: "viewfinder"
             case .github: "shippingbox"
-            case .ferry: "ferry"
             }
         }
     }
@@ -60,9 +57,6 @@ private struct ToolBoxView: View {
             }
             Tab(Tool.github.title, systemImage: Tool.github.symbol, value: .github) {
                 NavigationStack { GitHubHome(openSettings: openSettings) }
-            }
-            Tab(Tool.ferry.title, systemImage: Tool.ferry.symbol, value: .ferry) {
-                FerryRootView(openAppSettings: openSettings)
             }
         }
         .tabViewStyle(.tabBarOnly)
