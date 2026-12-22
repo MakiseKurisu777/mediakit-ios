@@ -1,4 +1,5 @@
 import AVKit
+import CoreMedia
 import SwiftUI
 import UIKit
 
@@ -147,66 +148,60 @@ private final class MoviePresenterController: UIViewController, AVPlayerViewCont
         while let parent = host.parent { host = parent }
         guard host.presentedViewController == nil else { return }
         activeID = request.id
+        presentPlayer(request, host: host, scene: scene)
+    }
 
-        guard FrameInterpolationPreference.isEnabled else {
-            presentSystem(request, host: host, scene: scene)
-            return
+    private func presentPlayer(_ request: MoviePlaybackRequest, host: UIViewController, scene: UIWindowScene) {
+        let controller = InterpolatedMoviePlayerController(url: request.url, startLandscape: request.landscape)
+        controller.onClose = { [weak self] in self?.dismissPlayer(animated: true) }
+        controller.onSwitchToSystem = { [weak self, weak host] time in
+            guard let self, let host else { return }
+            self.switchToSystem(request: request, host: host, scene: scene, startTime: time)
         }
-        if #available(iOS 26.0, *) {
-            guard FrameInterpolationSupport.isAvailable else {
-                presentSystem(request, host: host, scene: scene)
-                return
-            }
-            Task { @MainActor [weak self, weak host] in
-                let eligible = await FrameInterpolationSupport.isEligible(url: request.url)
-                guard let self, let host else { return }
-                guard self.activeID == request.id, self.desired?.id == request.id, host.presentedViewController == nil else {
-                    if self.activeID == request.id {
-                        self.activeID = nil
-                        self.presentIfNeeded()
-                    }
-                    return
-                }
-                if eligible {
-                    if #available(iOS 26.0, *) {
-                        self.presentInterpolated(request, host: host, scene: scene)
-                    } else {
-                        self.presentSystem(request, host: host, scene: scene)
-                    }
-                } else {
-                    self.presentSystem(request, host: host, scene: scene)
-                }
-            }
-        } else {
-            presentSystem(request, host: host, scene: scene)
+        controller.modalPresentationStyle = .fullScreen
+        playback = controller
+        host.present(controller, animated: true) { [weak self, weak controller] in
+            guard let self, let controller, self.playback === controller else { return }
+            controller.startPlayback()
         }
     }
 
-    private func presentSystem(_ request: MoviePlaybackRequest, host: UIViewController, scene: UIWindowScene) {
+    private func switchToSystem(
+        request: MoviePlaybackRequest,
+        host: UIViewController,
+        scene: UIWindowScene,
+        startTime: CMTime
+    ) {
+        guard let controller = playback else { return }
+        controller.dismiss(animated: false) { [weak self, weak host] in
+            guard let self, let host else { return }
+            self.playback = nil
+            self.activeID = request.id
+            self.presentSystem(request, host: host, scene: scene, startTime: startTime)
+        }
+    }
+
+    private func presentSystem(
+        _ request: MoviePlaybackRequest,
+        host: UIViewController,
+        scene: UIWindowScene,
+        startTime: CMTime? = nil
+    ) {
+        let player = AVPlayer(url: request.url)
+        if let startTime, startTime.isValid, startTime.seconds.isFinite, startTime.seconds > 0 {
+            player.seek(to: startTime, toleranceBefore: .zero, toleranceAfter: .zero)
+        }
         let controller = AVPlayerViewController()
-        controller.player = AVPlayer(url: request.url)
+        controller.player = player
         controller.delegate = self
         controller.modalPresentationStyle = .fullScreen
         playback = controller
         host.present(controller, animated: true) { [weak self, weak controller] in
-            guard let self, let controller, playback === controller else { return }
+            guard let self, let controller, self.playback === controller else { return }
             if request.landscape { rotation.enter(scene) }
-            controller.player?.play()
+            player.play()
         }
         controller.presentationController?.delegate = self
-    }
-
-    @available(iOS 26.0, *)
-    private func presentInterpolated(_ request: MoviePlaybackRequest, host: UIViewController, scene: UIWindowScene) {
-        let controller = InterpolatedMoviePlayerController(url: request.url)
-        controller.onClose = { [weak self] in self?.dismissPlayer(animated: true) }
-        controller.modalPresentationStyle = .fullScreen
-        playback = controller
-        host.present(controller, animated: true) { [weak self, weak controller] in
-            guard let self, let controller, playback === controller else { return }
-            if request.landscape { rotation.enter(scene) }
-            controller.startPlayback()
-        }
     }
 
     func dismissPlayer(animated: Bool = false) {
