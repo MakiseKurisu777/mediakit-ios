@@ -10,6 +10,7 @@ if [[ ! -f "$prefix/lib/libavformat.a" ]]; then
 fi
 derived="$root/Build/Simulator"
 xcode=(xcodebuild -project MediaKit.xcodeproj -scheme MediaKit -derivedDataPath "$derived"
+    -clonedSourcePackagesDirPath "$root/Build/SourcePackages" -skipPackagePluginValidation
     -sdk iphonesimulator "ARCHS=$(uname -m)" 'SUPPORTED_PLATFORMS=iphonesimulator' \
     "FFMPEG_PREFIX=$prefix")
 "${xcode[@]}" -configuration Debug -destination 'generic/platform=iOS Simulator' build-for-testing

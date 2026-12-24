@@ -8,6 +8,7 @@ if [[ ! -f "$prefix/lib/libavformat.a" || ! -f "$prefix/FFmpeg-LICENSE.txt" ]]; 
     bash Scripts/build-ffmpeg.sh iphoneos
 fi
 xcodebuild -project MediaKit.xcodeproj -scheme MediaKit -configuration Release \
+    -clonedSourcePackagesDirPath "$build/SourcePackages" -skipPackagePluginValidation \
     -destination 'generic/platform=iOS' ARCHS=arm64 ONLY_ACTIVE_ARCH=NO SYMROOT="$build/Products" OBJROOT="$build/Objects" \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
 app="$build/Products/Release-iphoneos/MediaKit.app"

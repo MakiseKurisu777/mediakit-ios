@@ -20,9 +20,13 @@ on:
         type: boolean
         default: false
       run_simulator_tests:
-        description: Run the simulator UI tests (slow, flaky on hosted runners)
+        description: Run simulator unit/UI tests and real MKV playback checks
         type: boolean
-        default: false
+        default: true
+      publish_release:
+        description: Publish GitHub Release after ALL tests pass
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -30,7 +34,7 @@ permissions:
 jobs:
   build:
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 35
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -65,6 +69,13 @@ jobs:
         with:
           path: Build/FFmpeg-iphoneos
           key: mediakit-ffmpeg-${{ inputs.runner }}-${{ hashFiles('Scripts/build-ffmpeg.sh') }}
+      - name: Cache SwiftPM source packages
+        uses: actions/cache@v4
+        with:
+          path: Build/SourcePackages
+          key: mediakit-spm-v2-${{ inputs.runner }}-${{ hashFiles('Packages/LocalPlayerEngine/Package.swift', 'MediaKit.xcodeproj/project.pbxproj') }}
+          restore-keys: |
+            mediakit-spm-v2-${{ inputs.runner }}-
       - name: Test HLS playlist parsing
         run: |
           mkdir -p Build
@@ -100,6 +111,16 @@ jobs:
             test -f "$app/Models/$model.mlmodelc/metadata.json"
           done
           /usr/libexec/PlistBuddy -c 'Print :UISupportedInterfaceOrientations~ipad' "$plist"
+      - name: Verify LocalPlayerEngine linkage and FFmpeg isolation
+        run: bash Scripts/verify-local-player.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: package-resolved-${{ github.run_id }}
+          path: |
+            MediaKit.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+            Packages/LocalPlayerEngine/Package.resolved
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: MediaKit-unsigned
@@ -112,37 +133,27 @@ jobs:
           V=$(grep -E '^MARKETING_VERSION' BuildSettings.xcconfig | sed 's/.*= *//' | tr -d '\r')
           B=$(grep -E '^CURRENT_PROJECT_VERSION' BuildSettings.xcconfig | sed 's/.*= *//' | tr -d '\r')
           echo "value=${V}-${B}" >> "$GITHUB_OUTPUT"
-      - name: Publish release
-        if: success()
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v${{ steps.version.outputs.value }}
-          name: MediaKit ${{ steps.version.outputs.value }}
-          body: |
-            自动构建，commit ${{ github.sha }}
-          files: Build/MediaKit-unsigned.ipa
-          fail_on_unmatched_files: true
       - name: Verify a live Douyin album
         if: inputs.slides_sample != ''
         env:
           MEDIAKIT_SLIDES_SAMPLE: ${{ inputs.slides_sample }}
         run: bash Tests/test-resolver.sh --slides "$MEDIAKIT_SLIDES_SAMPLE"
       - uses: actions/cache/restore@v4
+        if: ${{ inputs.run_simulator_tests || inputs.publish_release || github.event_name != 'workflow_dispatch' }}
         id: simulator-library
         with:
           path: Build/FFmpeg-iphonesimulator
           key: mediakit-ffmpeg-simulator-${{ inputs.runner }}-${{ hashFiles('Scripts/build-ffmpeg.sh') }}
       - name: Build simulator media libraries
-        if: steps.simulator-library.outputs.cache-hit != 'true'
+        if: ${{ inputs.run_simulator_tests || inputs.publish_release || github.event_name != 'workflow_dispatch' }} && steps.simulator-library.outputs.cache-hit != 'true'
         run: bash Scripts/build-ffmpeg.sh iphonesimulator
       - uses: actions/cache/save@v4
-        if: steps.simulator-library.outputs.cache-hit != 'true'
+        if: ${{ inputs.run_simulator_tests || inputs.publish_release || github.event_name != 'workflow_dispatch' }} && steps.simulator-library.outputs.cache-hit != 'true'
         with:
           path: Build/FFmpeg-iphonesimulator
           key: ${{ steps.simulator-library.outputs.cache-primary-key }}
       - name: Test navigation, playback and settings on iPhone and iPad
-        if: ${{ inputs.run_simulator_tests }}
-        continue-on-error: true
+        if: ${{ inputs.run_simulator_tests || inputs.publish_release || github.event_name != 'workflow_dispatch' }}
         timeout-minutes: 17
         env:
           CAPTURE_TAB_GESTURE: ${{ inputs.capture_tab_gesture }}
@@ -159,3 +170,13 @@ jobs:
           name: MediaKit-tab-interaction
           path: Build/iPhone-tab-check.mov
           if-no-files-found: warn
+      - name: Publish release
+        if: ${{ success() && (github.event_name != 'workflow_dispatch' || inputs.publish_release) }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.value }}
+          name: MediaKit ${{ steps.version.outputs.value }}
+          body: |
+            自动构建，commit ${{ github.sha }}
+          files: Build/MediaKit-unsigned.ipa
+          fail_on_unmatched_files: true
