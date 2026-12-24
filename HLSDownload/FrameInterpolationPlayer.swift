@@ -765,6 +765,7 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
     var onSwitchToSystem: ((CMTime) -> Void)?
     var onSwitchToUniversal: ((CMTime) -> Void)?
     var initialStartTime: CMTime?
+    private var pendingStartTime: CMTime?
 
     private let url: URL
     private let startLandscape: Bool
@@ -919,14 +920,19 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
             await self?.prepareAndPlay()
         }
         if let initialStartTime, initialStartTime.isValid, initialStartTime.seconds.isFinite, initialStartTime.seconds > 0 {
-            let target = initialStartTime
+            pendingStartTime = initialStartTime
             self.initialStartTime = nil
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(600))
-                guard let self, self.started, !self.didStop else { return }
-                self.player.seek(to: target, toleranceBefore: CMTime(seconds: 0.5, preferredTimescale: 600), toleranceAfter: CMTime(seconds: 0.5, preferredTimescale: 600))
-            }
+            applyPendingStartTimeIfReady()
         }
+    }
+
+    /// 从全能/系统播放器切回、或带进度续播时，等 AVPlayerItem 就绪后再 seek，避免准备阶段 seek 被丢弃。
+    private func applyPendingStartTimeIfReady() {
+        guard let target = pendingStartTime, let item = player.currentItem, item.status == .readyToPlay else { return }
+        pendingStartTime = nil
+        let tolerance = CMTime(seconds: 0.5, preferredTimescale: 600)
+        player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance)
+        updateTimeUI(player.currentTime())
     }
 
     private func setupDisplayLayer() {
@@ -1246,6 +1252,7 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
                 guard let self else { return }
                 switch item.status {
                 case .readyToPlay:
+                    self.applyPendingStartTimeIfReady()
                     self.updateTimeUI(self.player.currentTime())
                     self.syncTimebaseTime()
                     self.updateSpinner()
@@ -2372,6 +2379,7 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
     private func stopPlayback() {
         guard !didStop else { return }
         didStop = true
+        pendingStartTime = nil
         prepareTask?.cancel()
         prepareTask = nil
         interpolationRecoveryTask?.cancel()
