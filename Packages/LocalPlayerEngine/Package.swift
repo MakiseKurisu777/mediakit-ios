@@ -10,7 +10,7 @@ let package = Package(
     dependencies: [
         .package(
             url: "https://github.com/MakiseKurisu777/AetherEngine-mediaKit",
-            revision: "d8c6be124cd0be46dee2b0f3e810b291d52e530d"
+            revision: "7f2e6a569662f741c40edd878c1c4d85bc6316c4"
         )
     ],
     targets: [

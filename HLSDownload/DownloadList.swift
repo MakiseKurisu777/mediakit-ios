@@ -1,3 +1,4 @@
+import LocalPlayerEngine
 import SwiftUI
 
 struct DownloadHome: View {
@@ -28,8 +29,9 @@ struct DownloadHome: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { library.refresh() }
         }
-        .onChange(of: library.folders) { _, current in
-            if let folder = path.last, !current.contains(folder) { path.removeAll() }
+        .onChange(of: library.folders) { _, _ in
+            let kept = path.filter { library.containsFolder($0) }
+            if kept.count != path.count { path = kept }
         }
     }
 
@@ -76,6 +78,7 @@ private struct DownloadList: View {
     @State private var details: DownloadLibrary.Movie?
     @State private var deleteTarget: DownloadLibrary.Movie?
     @State private var moveRequest: MoveRequest?
+    @State private var subtitleTarget: DownloadLibrary.Movie?
 
     private var query: String { filter.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -84,13 +87,19 @@ private struct DownloadList: View {
     }
 
     private var completed: [DownloadLibrary.Movie] {
-        library.movies.filter {
-            ($0.folder == folder || (folder == nil && !query.isEmpty)) && matches($0.title)
+        library.movies.filter { movie in
+            guard matches(movie.title) else { return false }
+            if !query.isEmpty {
+                guard let f = folder else { return true }
+                if let mp = movie.folder?.path { return mp == f.path || mp.hasPrefix(f.path + "/") }
+                return false
+            }
+            return movie.folder == folder
         }
     }
 
     private var folders: [DownloadLibrary.Folder] {
-        folder == nil ? library.folders.filter { matches($0.name) } : []
+        (folder == nil ? library.folders : library.childFolders(of: folder)).filter { matches($0.name) }
     }
 
     private var empty: Bool { downloads.isEmpty && completed.isEmpty && folders.isEmpty }
@@ -157,10 +166,16 @@ private struct DownloadList: View {
         }
         .modifier(MoviePlayerPresenter(request: $preview))
         .sheet(item: $details) { MovieDetails(movie: $0, library: library) }
+        .sheet(item: $subtitleTarget) { target in
+            LocalFilePicker(contentTypes: [.data], allowsMultipleSelection: false) { urls in
+                subtitleTarget = nil
+                if let url = urls.first { importSidecar(url, for: target) }
+            }
+        }
         .alert("新建文件夹", isPresented: $showCreateFolder) {
             TextField("文件夹名称", text: $folderName).accessibilityIdentifier("folder.name")
             Button("新建") {
-                do { _ = try library.createFolder(named: folderName) }
+                do { _ = try library.createFolder(named: folderName, in: folder) }
                 catch { library.error = error.localizedDescription }
             }
             .disabled(folderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -312,7 +327,26 @@ private struct DownloadList: View {
                 .padding(.trailing, 4)
                 .frame(minHeight: 50)
                 .background(Palette.field, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            }
+                Divider().padding(.vertical, 2)
+                Button(action: openUniversalLibrary) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "play.tv.fill")
+                            .font(.title3.weight(.semibold))
+                            .frame(width: 42, height: 42)
+                            .background(Palette.soft, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("本地播放器").font(.headline)
+                            Text("MKV 等全格式 · 外挂字幕 · 倍速 · 续播").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
+                    }
+                    .foregroundStyle(Palette.accent)
+                    .frame(minHeight: 50)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("library.openPlayer")
             .padding(16)
             .background(Palette.surface, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
             .listRowInsets(EdgeInsets())
@@ -339,7 +373,10 @@ private struct DownloadList: View {
     }
 
     private func folderRow(_ destination: DownloadLibrary.Folder) -> some View {
-        let count = library.movies.count { $0.folder == destination }
+        let count = library.movies.count { movie in
+            if let mp = movie.folder?.path { return mp == destination.path || mp.hasPrefix(destination.path + "/") }
+            return false
+        }
         return HStack(spacing: 12) {
             rowIcon("folder.fill", isFolder: true)
             VStack(alignment: .leading, spacing: 3) {
@@ -374,7 +411,7 @@ private struct DownloadList: View {
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(selected ? .isSelected : [])
             } else {
-                Button { preview = MoviePlaybackRequest(url: movie.url) } label: { movieLabel(movie) }
+                Button { preview = MoviePlaybackRequest(url: movie.url, playlist: library.movies.filter { $0.folder == movie.folder }.map(\.url)) } label: { movieLabel(movie) }
                     .buttonStyle(.plain)
                     .contextMenu { movieActions(movie) }
                 Menu {
@@ -397,10 +434,12 @@ private struct DownloadList: View {
     private func movieLabel(_ movie: DownloadLibrary.Movie) -> some View {
         let size = ByteCountFormatter.string(fromByteCount: Int64(movie.size), countStyle: .file)
         let duration = library.metadata[movie]?.duration.map(mediaTime)
-        let detail = [size, duration, folder == nil ? movie.folder?.name : nil]
+        let ext = movie.url.pathExtension.uppercased()
+        let sidecarCount = MediaFileSupport.externalSubtitles(for: movie.url).count
+        let detail = [ext, size, duration, folder == nil ? movie.folder?.name : nil, sidecarCount > 0 ? "\(sidecarCount) 个字幕" : nil]
             .compactMap { $0 }.joined(separator: " · ")
         return HStack(spacing: 12) {
-            rowIcon("play.fill")
+            MovieThumbnailView(url: movie.url)
             VStack(alignment: .leading, spacing: 3) {
                 Text(movie.title).font(.body.weight(.medium)).foregroundStyle(Color.primary).lineLimit(2)
                 Text(detail).font(.footnote).foregroundStyle(Color.secondary).lineLimit(1)
@@ -480,9 +519,47 @@ private struct DownloadList: View {
                 Label("横屏播放", systemImage: "iphone.landscape")
             }
         }
+        Button { preview = MoviePlaybackRequest(url: movie.url, forceUniversal: true, playlist: siblingPlaylist(for: movie)) } label: {
+            Label("全能播放器打开", systemImage: "play.rectangle.on.rectangle")
+        }
+        .accessibilityIdentifier("movie.openUniversal")
+        Button { subtitleTarget = movie } label: { Label("加载外挂字幕", systemImage: "captions.bubble") }
+            .accessibilityIdentifier("movie.importSubtitle")
         Button { moveRequest = MoveRequest(movies: [movie]) } label: { Label("移到文件夹", systemImage: "folder") }
         ShareLink(item: movie.url) { Label("分享或存到文件", systemImage: "square.and.arrow.up") }
         Button(role: .destructive) { deleteTarget = movie } label: { Label("删除", systemImage: "trash") }
+    }
+
+    private func siblingPlaylist(for movie: DownloadLibrary.Movie) -> [URL] {
+        library.movies.filter { $0.directoryPath == movie.directoryPath }.map(\.url)
+    }
+
+    private func importSidecar(_ url: URL, for movie: DownloadLibrary.Movie) {
+        guard let saved = LocalMediaImporter.attachSidecarNextToVideo(url, for: movie.url) else {
+            library.error = "无法复制该字幕文件到视频目录。"
+            return
+        }
+        library.refresh()
+        UserDefaults.standard.set(saved.path, forKey: "player.pendingOpenedSubtitlePath")
+        preview = MoviePlaybackRequest(url: movie.url, forceUniversal: true, playlist: siblingPlaylist(for: movie))
+    }
+
+    private func openUniversalLibrary() {
+        let all = library.movies
+        let playlist = all.map(\.url)
+        let recent = PlaybackHistoryStore.shared.recent(limit: 20)
+        var start = all.first?.url
+        for rec in recent {
+            if let match = all.first(where: { rec.relativePath == $0.directoryPath + "/" + $0.url.lastPathComponent || $0.url.lastPathComponent == rec.relativePath }) {
+                start = match.url
+                break
+            }
+        }
+        guard let startURL = start else {
+            library.error = "还没有可播放的视频。可在「文件」App 中把视频或番剧文件夹拷入 MediaKit 文件夹（支持 MKV 等全格式）。"
+            return
+        }
+        preview = MoviePlaybackRequest(url: startURL, forceUniversal: true, playlist: playlist)
     }
 
     private func matches(_ value: String) -> Bool {
@@ -572,7 +649,7 @@ private struct MoveMoviesSheet: View {
                         Button { move(to: nil) } label: { Label("下载", systemImage: "tray") }
                             .accessibilityIdentifier("move.root")
                     }
-                    ForEach(library.folders.filter { folder in pending.contains { $0.folder != folder } }) { destination in
+                    ForEach(library.allFolders.filter { folder in pending.contains { $0.folder != folder } }) { destination in
                         Button { move(to: destination) } label: { Label(destination.name, systemImage: "folder") }
                             .accessibilityIdentifier("move.folder.\(destination.name)")
                     }
@@ -610,5 +687,32 @@ private struct MoveMoviesSheet: View {
         pending.removeAll { result.completed.contains($0.id) }
         if let failure = result.error { error = failure }
         else { dismiss() }
+    }
+}
+
+
+struct MovieThumbnailView: View {
+    let url: URL
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else {
+                ZStack {
+                    fieldFill
+                    Image(systemName: "play.fill").font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.secondary)
+                }
+            }
+        }
+        .frame(width: 64, height: 40)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .accessibilityHidden(true)
+        .task(id: url) {
+            if image == nil {
+                image = await LocalThumbnailProvider.shared.thumbnail(for: url, maxWidth: 200)
+            }
+        }
     }
 }

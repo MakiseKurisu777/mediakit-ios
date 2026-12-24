@@ -15,6 +15,7 @@ enum BackupArchive {
         var resolverAddress: String?
         var linkBookmarks: Data?
         var gitHubFavorites: Data?
+        var playbackHistory: Data?
     }
 
     private struct Manifest: Codable {
@@ -44,6 +45,12 @@ enum BackupArchive {
     private static let linkBookmarksEntry = settingsPath + "LinkBookmarks.json"
     private static let gitHubFavoritesEntry = settingsPath + "GitHubFavorites.json"
     private static let settingsLimit = 4 * 1024 * 1024
+    private static let playbackHistoryLimit = 8 * 1024 * 1024
+    private static let backupVideoExtensions: Set<String> = [
+        "mp4", "mkv", "webm", "avi", "mov", "m4v", "flv", "ts", "m2ts", "mts",
+        "rmvb", "rm", "wmv", "asf", "mpg", "mpeg", "vob", "ogv", "3gp", "3g2", "divx", "f4v", "m2v"
+    ]
+    private static let backupSubtitleExtensions: Set<String> = ["srt", "ass", "ssa", "vtt", "sup"]
     // MediaKit 1.8.0 and earlier could include these files. Never extract them.
     private static let legacyEntries: Set<String> = [
         "Settings/FerryDefaults.plist", "Ferry/ferry-history.json", "Ferry/CustomSources.json"
@@ -51,13 +58,17 @@ enum BackupArchive {
     private static let payloadLimits: [String: Int] = [
         linkBookmarksEntry: settingsLimit,
         gitHubFavoritesEntry: settingsLimit,
+        playbackHistoryEntry: playbackHistoryLimit,
     ]
+    private static var playbackHistoryEntry: String { settingsPath + "PlaybackHistory.json" }
+    private static var allowedMediaExtensions: Set<String> { backupVideoExtensions.union(backupSubtitleExtensions) }
     private static let fileKeys: Set<URLResourceKey> = [
         .isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey
     ]
 
     static func create(in folder: URL, library: URL, resolverAddress: String?,
                        linkBookmarks: Data? = nil, gitHubFavorites: Data? = nil,
+                       playbackHistory: Data? = nil,
                        progress: Progress) throws -> Item {
         try coordinated(folder, write: true) { folder in
             try requireExternal(folder)
@@ -69,6 +80,7 @@ enum BackupArchive {
             defer { try? manager.removeItem(at: temporary) }
             try makeZip(at: temporary, library: library, resolverAddress: resolverAddress,
                         linkBookmarks: linkBookmarks, gitHubFavorites: gitHubFavorites,
+                        playbackHistory: playbackHistory,
                         progress: progress)
             try manager.moveItem(at: temporary, to: destination)
             return try item(at: destination)
@@ -102,6 +114,7 @@ enum BackupArchive {
 
     static func makeZip(at destination: URL, library: URL, resolverAddress: String?,
                         linkBookmarks: Data? = nil, gitHubFavorites: Data? = nil,
+                        playbackHistory: Data? = nil,
                         progress: Progress) throws {
         try requireLibrary(library)
         var sources: [(url: URL, path: String, bytes: Int)] = []
@@ -112,10 +125,10 @@ enum BackupArchive {
             if attributes.isDirectory == true {
                 guard validComponent(name) else { throw Issue.unsupportedName(name) }
                 sources.append((url, libraryPath + name + "/", 0))
-                for video in try children(of: url) where try isVideo(video) {
+                for video in try children(of: url) where try isBackupMedia(video) {
                     sources.append((video, libraryPath + name + "/" + video.lastPathComponent, try size(of: video)))
                 }
-            } else if try isVideo(url) {
+            } else if try isBackupMedia(url) {
                 sources.append((url, libraryPath + name, attributes.fileSize ?? 0))
             }
         }
@@ -123,6 +136,7 @@ enum BackupArchive {
         var settings: [(path: String, data: Data)] = []
         if let linkBookmarks { settings.append((linkBookmarksEntry, linkBookmarks)) }
         if let gitHubFavorites { settings.append((gitHubFavoritesEntry, gitHubFavorites)) }
+        if let playbackHistory { settings.append((playbackHistoryEntry, playbackHistory)) }
         var settingsBytes = 0
         for entry in settings { settingsBytes += entry.data.count }
 
@@ -186,6 +200,7 @@ enum BackupArchive {
         progress.totalUnitCount = max(1, bytes + 1)
         var linkBookmarks: Data?
         var gitHubFavorites: Data?
+        var playbackHistory: Data?
         for entry in all {
             let path = entry.path.hasSuffix("/") ? String(entry.path.dropLast()) : entry.path
             guard names.insert(path.precomposedStringWithCanonicalMapping).inserted else { throw Issue.invalidArchive }
@@ -209,6 +224,7 @@ enum BackupArchive {
                 switch path {
                 case linkBookmarksEntry: linkBookmarks = payload
                 case gitHubFavoritesEntry: gitHubFavorites = payload
+                case playbackHistoryEntry: playbackHistory = payload
                 default: throw Issue.invalidArchive
                 }
                 continue
@@ -222,7 +238,7 @@ enum BackupArchive {
             let target = components.reduce(stage) { $0.appendingPathComponent($1) }
             if entry.type == .directory, components.count == 1 {
                 try manager.createDirectory(at: target, withIntermediateDirectories: true)
-            } else if entry.type == .file, target.pathExtension.lowercased() == "mp4" {
+            } else if entry.type == .file, allowedMediaExtensions.contains(target.pathExtension.lowercased()) {
                 let expected = Int64(entry.uncompressedSize)
                 let entryProgress = Progress(totalUnitCount: expected)
                 progress.addChild(entryProgress, withPendingUnitCount: max(1, expected))
@@ -237,6 +253,7 @@ enum BackupArchive {
         var result = try merge(stage, into: library, resolverAddress: manifest.resolverAddress)
         result.linkBookmarks = linkBookmarks
         result.gitHubFavorites = gitHubFavorites
+        result.playbackHistory = playbackHistory
         progress.completedUnitCount = progress.totalUnitCount
         return result
     }
@@ -336,9 +353,18 @@ enum BackupArchive {
     }
 
     private static func isVideo(_ url: URL) throws -> Bool {
-        guard url.pathExtension.lowercased() == "mp4", try regularFile(url) else { return false }
+        guard backupVideoExtensions.contains(url.pathExtension.lowercased()), try regularFile(url) else { return false }
         guard validComponent(url.lastPathComponent) else { throw Issue.unsupportedName(url.lastPathComponent) }
         return true
+    }
+
+    private static func isBackupMedia(_ url: URL) throws -> Bool {
+        let ext = url.pathExtension.lowercased()
+        if backupSubtitleExtensions.contains(ext) {
+            guard try regularFile(url) else { return false }
+            return validComponent(url.lastPathComponent)
+        }
+        return try isVideo(url)
     }
 
     private static func regularFile(_ url: URL) throws -> Bool {

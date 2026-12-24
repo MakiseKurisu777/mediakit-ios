@@ -21,7 +21,9 @@ struct MovieDetails: View {
             List {
                 Section { Text(movie.title).font(.headline).textSelection(.enabled) }
                 Section("文件") {
-                    LabeledContent("格式", value: "MP4")
+                    LabeledContent("格式", value: movie.url.pathExtension.uppercased())
+                    LabeledContent("播放引擎", value: MediaFileSupport.resolvedEngine(for: movie.url) == .universal ? "全能播放器" : "补帧播放器")
+                    LabeledContent("匹配外挂字幕", value: "\(MediaFileSupport.externalSubtitles(for: movie.url).count) 个")
                     LabeledContent("大小", value: ByteCountFormatter.string(fromByteCount: Int64(movie.size), countStyle: .file))
                     LabeledContent("下载完成", value: movie.date.formatted(date: .abbreviated, time: .shortened))
                 }

@@ -763,6 +763,8 @@ private enum PanMode {
 final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecognizerDelegate {
     var onClose: (() -> Void)?
     var onSwitchToSystem: ((CMTime) -> Void)?
+    var onSwitchToUniversal: ((CMTime) -> Void)?
+    var initialStartTime: CMTime?
 
     private let url: URL
     private let startLandscape: Bool
@@ -915,6 +917,15 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
         startHealthTimer()
         prepareTask = Task { @MainActor [weak self] in
             await self?.prepareAndPlay()
+        }
+        if let initialStartTime, initialStartTime.isValid, initialStartTime.seconds.isFinite, initialStartTime.seconds > 0 {
+            let target = initialStartTime
+            self.initialStartTime = nil
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(600))
+                guard let self, self.started, !self.didStop else { return }
+                self.player.seek(to: target, toleranceBefore: CMTime(seconds: 0.5, preferredTimescale: 600), toleranceAfter: CMTime(seconds: 0.5, preferredTimescale: 600))
+            }
         }
     }
 
@@ -2027,6 +2038,18 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
         updateSpinner()
     }
 
+    private func openUniversalPlayer() {
+        guard let onSwitchToUniversal else {
+            showToast("当前无法切换全能播放器")
+            return
+        }
+        let time = player.currentTime()
+        player.pause()
+        syncTimebaseTime()
+        updatePlayButton()
+        onSwitchToUniversal(time)
+    }
+
     private func openSystemPlayer() {
         guard let onSwitchToSystem else {
             showToast("当前无法切换系统播放器")
@@ -2116,6 +2139,9 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
         let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
         sheet.addAction(UIAlertAction(title: "用系统播放器打开（画中画 / 投屏 / 字幕）", style: .default) { [weak self] _ in
             self?.openSystemPlayer()
+        })
+        sheet.addAction(UIAlertAction(title: "用全能播放器打开（外挂字幕 / 倍速 / 手势）", style: .default) { [weak self] _ in
+            self?.openUniversalPlayer()
         })
         sheet.addAction(UIAlertAction(title: "查看补帧状态", style: .default) { [weak self] _ in
             self?.showStatusPanel()

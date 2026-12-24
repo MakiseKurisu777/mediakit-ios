@@ -1,6 +1,8 @@
 import Foundation
 import Combine
 import AVFoundation
+import UIKit
+import LocalPlayerEngine
 
 @MainActor
 final class DownloadLibrary: ObservableObject {
@@ -33,7 +35,13 @@ final class DownloadLibrary: ObservableObject {
 
     struct Folder: Identifiable, Hashable {
         let name: String
-        var id: String { name }
+        let path: String
+        var id: String { path }
+
+        init(name: String, path: String? = nil) {
+            self.name = name
+            self.path = path ?? "MP4/\(name)"
+        }
     }
 
     struct Movie: Identifiable, Hashable {
@@ -41,6 +49,7 @@ final class DownloadLibrary: ObservableObject {
         let size: Int
         let date: Date
         var folder: Folder? = nil
+        var directoryPath: String = "MP4"
         var title: String { url.deletingPathExtension().lastPathComponent }
         var id: URL { url }
     }
@@ -58,9 +67,23 @@ final class DownloadLibrary: ObservableObject {
         }
 
         static func read(_ movie: Movie) async -> Self {
+            var metadata = Self()
+            if !MediaFileSupport.isAVPlayerNativeContainer(movie.url) {
+                let details = await LocalMediaProbe.probe(url: movie.url)
+                if details.duration > 0, details.duration.isFinite {
+                    metadata.duration = details.duration
+                    let bits = Double(movie.size) * 8 / details.duration
+                    if bits.isFinite, bits > 0, bits < Double(Int.max) { metadata.bitrate = Int(bits) }
+                }
+                if details.width > 0, details.height > 0 {
+                    metadata.width = details.width
+                    metadata.height = details.height
+                }
+                metadata.frameRate = details.frameRate
+                return metadata
+            }
             let asset = AVURLAsset(url: movie.url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
             let seconds = (try? await asset.load(.duration))?.seconds ?? 0
-            var metadata = Self()
             if seconds.isFinite, seconds > 0 {
                 metadata.duration = seconds
                 let bits = Double(movie.size) * 8 / seconds
@@ -75,7 +98,7 @@ final class DownloadLibrary: ObservableObject {
                         metadata.height = Int(bounds.height.rounded())
                     }
                 }
-                metadata.frameRate = (try? await track.load(.nominalFrameRate)).map(Double.init)
+                if let fps = try? await track.load(.nominalFrameRate) { metadata.frameRate = Double(fps) }
             }
             return metadata
         }
@@ -85,6 +108,7 @@ final class DownloadLibrary: ObservableObject {
     @Published private(set) var latestBrowserDownload: String?
     @Published private(set) var movies: [Movie] = []
     @Published private(set) var folders: [Folder] = []
+    @Published private(set) var allFolders: [Folder] = []
     @Published private(set) var metadata: [Movie: MovieMetadata] = [:]
     @Published private(set) var backupInProgress = false
     @Published var error: String?
@@ -93,9 +117,20 @@ final class DownloadLibrary: ObservableObject {
     private var active: (id: UUID, task: Task<Void, Never>)?
     private var activeDestination: URL?
 
+    /// Directories directly under Documents that belong to app internals rather than user media folders.
+    private static let nonMediaRootDirectories: Set<String> = [
+        "MP4", "GitHub", "日志", "Subtitles", "Fonts", "Models", "Caches"
+    ]
+    private static let skipDescendNames: Set<String> = ["GitHub", "Subtitles", "Fonts"]
+
     init() {
         try? FileManager.default.removeItem(at: staging)
         refresh()
+    }
+
+    static func documentsRootURL() -> URL {
+        (try? FileManager.default.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true))
+            ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
     }
 
     func enqueue(_ choice: StreamChoice, context: RequestContext, title: String, folder: Folder? = nil,
@@ -136,7 +171,8 @@ final class DownloadLibrary: ObservableObject {
         }
     }
 
-    func createFolder(named value: String) throws -> Folder {
+    @discardableResult
+    func createFolder(named value: String, in parent: Folder? = nil) throws -> Folder {
         guard !backupInProgress else { throw FolderError.backupInProgress }
         let name = value.trimmingCharacters(in: .whitespacesAndNewlines)
         let forbidden = CharacterSet(charactersIn: "/\\:*?\"<>|").union(.controlCharacters)
@@ -144,14 +180,21 @@ final class DownloadLibrary: ObservableObject {
               name.rangeOfCharacter(from: forbidden) == nil else {
             throw FolderError.invalidName
         }
-        let folder = Folder(name: name)
-        let location = try moviesFolder().appendingPathComponent(name, isDirectory: true)
+        let parentURL: URL
+        if let parent {
+            guard let resolved = directoryURL(for: parent) else { throw CocoaError(.fileNoSuchFile) }
+            parentURL = resolved
+        } else {
+            parentURL = try moviesFolder()
+        }
+        let location = parentURL.appendingPathComponent(name, isDirectory: true)
         guard !FileManager.default.fileExists(atPath: location.path) else {
             throw FolderError.nameTaken
         }
         try FileManager.default.createDirectory(at: location, withIntermediateDirectories: false)
         refresh()
-        return folder
+        let parentPath = parent?.path ?? "MP4"
+        return Folder(name: name, path: parentPath + "/" + name)
     }
 
     struct MoveResult {
@@ -164,11 +207,14 @@ final class DownloadLibrary: ObservableObject {
         let requested = Set(batch.map(\.id))
         var completed = Set<URL>()
         var firstFailure: String?
+        let targetDirPath = folder?.path ?? "MP4"
         for movie in movies where requested.contains(movie.id) {
             do {
-                if movie.folder != folder {
+                if movie.directoryPath != targetDirPath {
+                    let sourceDir = movie.url.deletingLastPathComponent()
                     let destination = try nextDestination(for: movie.url.lastPathComponent, in: folder)
                     try FileManager.default.moveItem(at: movie.url, to: destination)
+                    moveSidecars(of: movie.url, from: sourceDir, to: destination)
                 }
                 completed.insert(movie.id)
             } catch {
@@ -181,6 +227,28 @@ final class DownloadLibrary: ObservableObject {
             ? "有 \(omitted) 项未能移动。\(firstFailure ?? "原文件已不在下载列表中。")"
             : nil
         return MoveResult(completed: completed, error: message)
+    }
+
+    private func moveSidecars(of oldVideoURL: URL, from sourceDir: URL, to newVideoURL: URL) {
+        let matches = MediaFileSupport.externalSubtitles(for: oldVideoURL, directory: sourceDir)
+        let newStem = newVideoURL.deletingPathExtension().lastPathComponent
+        let destDir = newVideoURL.deletingLastPathComponent()
+        for match in matches {
+            let oldName = match.url.deletingPathExtension().lastPathComponent
+            let newName: String
+            if match.isExactStem || match.suffix.isEmpty {
+                newName = newStem + "." + match.url.pathExtension
+            } else {
+                _ = oldName
+                newName = newStem + "." + match.suffix + "." + match.url.pathExtension
+            }
+            let target = destDir.appendingPathComponent(newName)
+            if target.standardizedFileURL.path == match.url.standardizedFileURL.path { continue }
+            let finalTarget = FileManager.default.fileExists(atPath: target.path)
+                ? MediaFileSupport.uniqueDestination(for: newName, in: destDir)
+                : target
+            try? FileManager.default.moveItem(at: match.url, to: finalTarget)
+        }
     }
 
     private enum FolderError: LocalizedError {
@@ -199,17 +267,79 @@ final class DownloadLibrary: ObservableObject {
     func refresh() {
         guard !backupInProgress else { return }
         do {
-            let root = try children(of: moviesFolder())
-            let subfolders: [(Folder, URL)] = root.compactMap { url in
-                guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
-                      values.isDirectory == true, values.isSymbolicLink != true else { return nil }
-                return (Folder(name: url.lastPathComponent), url)
+            let docsRoot = Self.documentsRootURL().standardizedFileURL
+            _ = try moviesFolder()
+            let fileKeys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey]
+            var collectedMovies: [Movie] = []
+            var allDirFolders: [Folder] = []
+            var mp4ChildFolders: [Folder] = []
+            var docsChildFolderURLs: [(Folder, URL)] = []
+
+            guard let enumerator = FileManager.default.enumerator(
+                at: docsRoot, includingPropertiesForKeys: Array(fileKeys),
+                options: [.skipsHiddenFiles, .skipsPackageDescendants],
+                errorHandler: { _, _ in true }
+            ) else { throw CocoaError(.fileReadUnknown) }
+
+            for case let url as URL in enumerator {
+                let name = url.lastPathComponent
+                if name.hasPrefix(".") { enumerator.skipDescendants(); continue }
+                guard let values = try? url.resourceValues(forKeys: fileKeys) else { continue }
+                if values.isSymbolicLink == true { enumerator.skipDescendants(); continue }
+                let rel = relativePathString(of: url.deletingLastPathComponent(), under: docsRoot)
+                let selfRel = relativePathString(of: url, under: docsRoot)
+                if values.isDirectory == true {
+                    let components = selfRel.split(separator: "/").map(String.init)
+                    if components.contains(where: { $0.hasPrefix(".") }) { enumerator.skipDescendants(); continue }
+                    if components.count == 1, Self.skipDescendNames.contains(name) { enumerator.skipDescendants(); continue }
+                    if components.count >= 7 { enumerator.skipDescendants() }
+                    if selfRel != "MP4" {
+                        let folder = Folder(name: name, path: selfRel)
+                        allDirFolders.append(folder)
+                        if components.count == 2, components.first == "MP4" {
+                            mp4ChildFolders.append(folder)
+                        } else if components.count == 1 {
+                            docsChildFolderURLs.append((folder, url))
+                        }
+                    }
+                    continue
+                }
+                guard values.isRegularFile == true, MediaFileSupport.isVideo(url) else { continue }
+                let parentFolder: Folder?
+                if rel.isEmpty || rel == "MP4" {
+                    parentFolder = nil
+                } else {
+                    parentFolder = Folder(name: url.deletingLastPathComponent().lastPathComponent, path: rel)
+                }
+                collectedMovies.append(Movie(
+                    url: url,
+                    size: values.fileSize ?? 0,
+                    date: values.contentModificationDate ?? .distantPast,
+                    folder: parentFolder,
+                    directoryPath: rel
+                ))
             }
-            folders = subfolders.map { $0.0 }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-            let nested = subfolders.flatMap { folder, url in
-                (try? children(of: url))?.compactMap { movie(at: $0, in: folder) } ?? []
+
+            // Directories directly inside MP4 map to top-level folders; non-MP4 folders under Documents
+            // (such as Documents/番剧) appear at root only when they contain at least one video.
+            var topFolders = mp4ChildFolders
+            for (folder, folderURL) in docsChildFolderURLs where subtreeContainsVideo(folderURL) {
+                topFolders.append(folder)
             }
-            movies = (root.compactMap { movie(at: $0, in: nil) } + nested).sorted { $0.date > $1.date }
+            var seenTop = Set<String>()
+            topFolders = topFolders
+                .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                .filter { seenTop.insert($0.path).inserted }
+
+            var seenAll = Set<String>()
+            allFolders = (topFolders + allDirFolders)
+                .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+                .filter { seenAll.insert($0.path).inserted }
+            folders = topFolders
+            movies = collectedMovies.sorted {
+                if $0.date != $1.date { return $0.date > $1.date }
+                return $0.url.lastPathComponent.localizedStandardCompare($1.url.lastPathComponent) == .orderedAscending
+            }
             let files = Set(movies)
             metadata = metadata.filter { files.contains($0.key) }
         } catch {
@@ -217,17 +347,51 @@ final class DownloadLibrary: ObservableObject {
         }
     }
 
-    private func children(of directory: URL) throws -> [URL] {
-        try FileManager.default.contentsOfDirectory(at: directory,
-            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey],
-            options: .skipsHiddenFiles)
+    private func relativePathString(of url: URL, under base: URL) -> String {
+        let b = base.standardizedFileURL.path
+        let p = url.standardizedFileURL.path
+        guard p.hasPrefix(b + "/") else { return "" }
+        return String(p.dropFirst(b.count + 1))
     }
 
-    private func movie(at url: URL, in folder: Folder?) -> Movie? {
-        guard url.pathExtension.lowercased() == "mp4",
-              let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]),
-              values.isRegularFile == true else { return nil }
-        return Movie(url: url, size: values.fileSize ?? 0, date: values.contentModificationDate ?? .distantPast, folder: folder)
+    private func subtreeContainsVideo(_ directory: URL) -> Bool {
+        guard let enumerator = FileManager.default.enumerator(
+            at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+            options: [.skipsHiddenFiles], errorHandler: { _, _ in true }
+        ) else { return false }
+        for case let item as URL in enumerator {
+            guard !item.lastPathComponent.hasPrefix(".") else { continue }
+            if MediaFileSupport.isVideo(item) { return true }
+        }
+        return false
+    }
+
+    func childFolders(of parent: Folder?) -> [Folder] {
+        guard let parent else { return folders }
+        guard let dir = directoryURL(for: parent),
+              let items = try? FileManager.default.contentsOfDirectory(
+                  at: dir, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles]
+              ) else { return [] }
+        return items.compactMap { url -> Folder? in
+            guard !url.lastPathComponent.hasPrefix("."),
+                  let v = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                  v.isDirectory == true, v.isSymbolicLink != true else { return nil }
+            return Folder(name: url.lastPathComponent, path: parent.path + "/" + url.lastPathComponent)
+        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    func containsFolder(_ folder: Folder) -> Bool {
+        !folder.path.isEmpty && allFolders.contains { $0.path == folder.path }
+    }
+
+    func directoryURL(for folder: Folder) -> URL? {
+        let docsRoot = Self.documentsRootURL().standardizedFileURL
+        guard !folder.path.isEmpty, !folder.path.hasPrefix("/") else { return nil }
+        let candidate = docsRoot.appendingPathComponent(folder.path, isDirectory: true).standardizedFileURL
+        guard candidate.path.hasPrefix(docsRoot.path + "/") else { return nil }
+        guard let values = try? candidate.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+              values.isDirectory == true, values.isSymbolicLink != true else { return nil }
+        return candidate
     }
 
     func loadMetadata(for movie: Movie) async {
@@ -325,17 +489,12 @@ final class DownloadLibrary: ObservableObject {
     }
 
     private func nextDestination(for filename: String, in selection: Folder?) throws -> URL {
-        let root = try moviesFolder()
         let folder: URL
         if let selection {
-            let location = root.appendingPathComponent(selection.name, isDirectory: true)
-            let values = try location.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-            guard values.isDirectory == true, values.isSymbolicLink != true else {
-                throw CocoaError(.fileNoSuchFile)
-            }
+            guard let location = directoryURL(for: selection) else { throw CocoaError(.fileNoSuchFile) }
             folder = location
         } else {
-            folder = root
+            folder = try moviesFolder()
         }
         let title = (filename as NSString).deletingPathExtension
         let ext = (filename as NSString).pathExtension
@@ -343,7 +502,7 @@ final class DownloadLibrary: ObservableObject {
         var suffix = 2
         while FileManager.default.fileExists(atPath: result.path) ||
                 activeDestination?.path.caseInsensitiveCompare(result.path) == .orderedSame {
-            let ending = " (\(suffix)).\(ext)"
+            let ending = ext.isEmpty ? " (\(suffix))" : " (\(suffix)).\(ext)"
             var stem = title
             while stem.utf8.count + ending.utf8.count > 255, !stem.isEmpty { stem.removeLast() }
             result = folder.appendingPathComponent(stem + ending)

@@ -2,6 +2,7 @@ import AVKit
 import CoreMedia
 import SwiftUI
 import UIKit
+import LocalPlayerEngine
 
 @MainActor
 final class PlayerOrientationDelegate: NSObject, UIApplicationDelegate {
@@ -77,6 +78,9 @@ struct MoviePlaybackRequest: Identifiable {
     let id = UUID()
     let url: URL
     var landscape = false
+    var forceUniversal = false
+    var playlist: [URL] = []
+    var startPosition: Double? = nil
 }
 
 struct MoviePlayerPresenter: ViewModifier {
@@ -135,6 +139,7 @@ private final class MoviePresenterController: UIViewController, AVPlayerViewCont
     private let rotation = MoviePlaybackRotation()
     private var activeID: UUID?
     private var playback: UIViewController?
+    private var pendingPresentationRetries = 0
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
@@ -146,23 +151,153 @@ private final class MoviePresenterController: UIViewController, AVPlayerViewCont
         guard let request = desired, activeID == nil, let scene = viewIfLoaded?.window?.windowScene else { return }
         var host: UIViewController = self
         while let parent = host.parent { host = parent }
-        guard host.presentedViewController == nil else { return }
+        guard host.presentedViewController == nil else {
+            if pendingPresentationRetries < 25 {
+                pendingPresentationRetries += 1
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                    self?.presentIfNeeded()
+                }
+            }
+            return
+        }
+        pendingPresentationRetries = 0
         activeID = request.id
         presentPlayer(request, host: host, scene: scene)
     }
 
     private func presentPlayer(_ request: MoviePlaybackRequest, host: UIViewController, scene: UIWindowScene) {
+        let engine = MediaFileSupport.resolvedEngine(for: request.url, forceUniversal: request.forceUniversal)
+        if engine == .universal {
+            presentUniversal(request, host: host, scene: scene, startTime: request.startPosition)
+        } else {
+            presentInterpolation(request, host: host, scene: scene, startTime: request.startPosition)
+        }
+    }
+
+    private func presentInterpolation(_ request: MoviePlaybackRequest, host: UIViewController, scene: UIWindowScene, startTime: Double? = nil) {
         let controller = InterpolatedMoviePlayerController(url: request.url, startLandscape: request.landscape)
         controller.onClose = { [weak self] in self?.dismissPlayer(animated: true) }
+        if let startTime, startTime.isFinite, startTime > 0 {
+            controller.initialStartTime = CMTime(seconds: startTime, preferredTimescale: 600)
+        }
         controller.onSwitchToSystem = { [weak self, weak host] time in
             guard let self, let host else { return }
             self.switchToSystem(request: request, host: host, scene: scene, startTime: time)
+        }
+        controller.onSwitchToUniversal = { [weak self, weak host] time in
+            guard let self, let host else { return }
+            let seconds = time.isValid ? CMTimeGetSeconds(time) : 0
+            self.switchToUniversal(request: request, host: host, scene: scene, startTime: seconds)
         }
         controller.modalPresentationStyle = .fullScreen
         playback = controller
         host.present(controller, animated: true) { [weak self, weak controller] in
             guard let self, let controller, self.playback === controller else { return }
             controller.startPlayback()
+        }
+        controller.presentationController?.delegate = self
+    }
+
+    private func presentUniversal(_ request: MoviePlaybackRequest, host: UIViewController, scene: UIWindowScene, startTime: Double? = nil) {
+        let defaults = UserDefaults.standard
+        var prefLang = defaults.string(forKey: PlayerPreferenceKey.preferredSubtitleLanguage) ?? "zh"
+        if prefLang == "none" { prefLang = "" }
+        let fontScale = defaults.double(forKey: PlayerPreferenceKey.subtitleFontScale)
+        let doubleTap = defaults.double(forKey: PlayerPreferenceKey.doubleTapSeekSeconds)
+        let playlistURLs = request.playlist.isEmpty ? MediaFileSupport.siblingVideos(for: request.url) : request.playlist
+        let config = LocalPlaybackConfiguration(
+            url: request.url,
+            title: request.url.deletingPathExtension().lastPathComponent,
+            startLandscape: request.landscape,
+            playlist: playlistURLs.map { LocalPlaylistItem(url: $0) },
+            autoLoadExternalSubtitles: defaults.bool(forKey: PlayerPreferenceKey.autoLoadExternalSubtitles),
+            preferExternalSubtitles: defaults.bool(forKey: PlayerPreferenceKey.preferExternalSubtitles),
+            preferredSubtitleLanguage: prefLang,
+            resumePlayback: defaults.bool(forKey: PlayerPreferenceKey.resumePlayback),
+            backgroundPlayback: defaults.bool(forKey: PlayerPreferenceKey.backgroundPlayback),
+            autoPlayNext: defaults.bool(forKey: PlayerPreferenceKey.autoPlayNextEpisode),
+            subtitleFontScale: fontScale > 0.2 ? fontScale : 1.0,
+            doubleTapSeekSeconds: doubleTap > 0 ? doubleTap : 10,
+            initialStartPosition: startTime
+        )
+        var callbacks = LocalPlayerCallbacks()
+        callbacks.onClose = { [weak self] in self?.dismissPlayer(animated: true) }
+        callbacks.provideExternalSubtitles = { videoURL in
+            let langRaw = UserDefaults.standard.string(forKey: PlayerPreferenceKey.preferredSubtitleLanguage) ?? "zh"
+            let lang = langRaw == "none" ? "" : langRaw
+            return MediaFileSupport.externalSubtitles(for: videoURL, preferredLanguage: lang).map { m in
+                LocalExternalSubtitle(
+                    url: m.url,
+                    label: m.suffix.isEmpty ? "同名外挂字幕" : "\(m.label)字幕",
+                    languageCode: m.languageCode
+                )
+            }
+        }
+        callbacks.loadSavedProgress = { videoURL in
+            guard let rec = PlaybackHistoryStore.shared.progress(for: videoURL) else { return nil }
+            let sidecars = MediaFileSupport.externalSubtitles(for: videoURL)
+            let extURL = rec.externalSubtitleURL(videoURL: videoURL, documentsURL: PlaybackHistoryStore.defaultDocumentsURL, sidecars: sidecars)
+            return LocalSavedProgress(
+                position: rec.position,
+                duration: rec.duration,
+                audioTrackID: rec.audioTrackID,
+                subtitleTrackID: rec.subtitleTrackID,
+                externalSubtitleURL: extURL,
+                playbackRate: rec.playbackRate
+            )
+        }
+        callbacks.onProgress = { snap in
+            let docs = PlaybackHistoryStore.defaultDocumentsURL
+            let key = MediaFileSupport.relativePath(of: snap.url, under: docs) ?? snap.url.lastPathComponent
+            let ref = snap.externalSubtitleURL.map { PlaybackProgressRecord.makeExternalSubtitleRef(url: $0, videoURL: snap.url, documentsURL: docs) }
+            PlaybackHistoryStore.shared.recordPlayback(
+                relativePath: key,
+                position: snap.position,
+                duration: snap.duration,
+                audioTrackID: snap.audioTrackID,
+                subtitleTrackID: snap.subtitleTrackID,
+                externalSubtitleRef: ref,
+                clearExternalSubtitle: snap.externalSubtitleURL == nil,
+                playbackRate: snap.playbackRate
+            )
+        }
+        callbacks.onImportExternalSubtitle = { sourceURL in
+            LocalMediaImporter.persistSubtitle(sourceURL)
+        }
+        if MediaFileSupport.isAVPlayerNativeContainer(request.url) {
+            callbacks.onSwitchToInterpolation = { [weak self, weak host] seconds in
+                guard let self, let host else { return }
+                self.switchToInterpolation(request: request, host: host, scene: scene, startTime: seconds)
+            }
+        }
+        let controller = LocalPlayerHostingController(configuration: config, callbacks: callbacks)
+        controller.modalPresentationStyle = .fullScreen
+        playback = controller
+        host.present(controller, animated: true)
+        controller.presentationController?.delegate = self
+    }
+
+    private func switchToUniversal(request: MoviePlaybackRequest, host: UIViewController, scene: UIWindowScene, startTime: Double) {
+        guard let controller = playback else { return }
+        controller.dismiss(animated: false) { [weak self, weak host] in
+            guard let self, let host else { return }
+            self.playback = nil
+            self.activeID = request.id
+            var next = request
+            next.forceUniversal = true
+            self.presentUniversal(next, host: host, scene: scene, startTime: startTime > 0 ? startTime : nil)
+        }
+    }
+
+    private func switchToInterpolation(request: MoviePlaybackRequest, host: UIViewController, scene: UIWindowScene, startTime: Double) {
+        guard let controller = playback else { return }
+        controller.dismiss(animated: false) { [weak self, weak host] in
+            guard let self, let host else { return }
+            self.playback = nil
+            self.activeID = request.id
+            var next = request
+            next.forceUniversal = false
+            self.presentInterpolation(next, host: host, scene: scene, startTime: startTime > 0 ? startTime : nil)
         }
     }
 

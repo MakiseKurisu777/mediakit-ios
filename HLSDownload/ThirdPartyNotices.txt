@@ -28,3 +28,91 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+
+================================================================================
+Local Player Engine
+================================================================================
+
+AetherEngine (https://github.com/superuser404notfound/AetherEngine)
+Build-isolated fork mirror for Xcode 26.6 compatibility:
+https://github.com/MakiseKurisu777/AetherEngine-mediaKit
+
+AetherEngine is licensed under GNU LGPL v3 with the following exception:
+
+APP STORE / DRM EXCEPTION
+=========================
+
+As an additional permission under Section 7 of the GNU General
+Public License v3 (and, where this license is the GNU Lesser
+General Public License v3, by reference through Section 4 of
+LGPL v3 incorporating GPL §7), the copyright holder grants
+permission to distribute, install, and use this Program — and
+any modified versions thereof — through application stores and
+beta-distribution platforms operated by third parties (including
+but not limited to the Apple App Store and Apple TestFlight),
+even where the platform's terms impose restrictions on:
+
+  - signing or re-signing of the binary by anyone other than
+    the original developer or the platform operator;
+  - tamper protection, FairPlay-style DRM, or similar
+    integrity controls applied to the binary by the platform;
+  - end-user redistribution of the installed binary outside
+    the platform's own channels;
+  - end-user re-linking of the installed binary against
+    modified versions of the Program,
+
+even where such restrictions would otherwise be incompatible
+with Sections 4-6 of GPL v3.
+
+This permission applies solely to the binary distribution path.
+It does not waive any obligation under this License regarding
+the source code: the complete corresponding source for the
+Program (including any modifications) remains available at the
+upstream public repository, and recipients retain every right
+granted by GPL v3 (or LGPL v3) with respect to that source —
+they may obtain it, study it, modify it, build their own copy,
+and distribute their modified version under the same license,
+outside the constraints of any application store.
+
+
+                   GNU LESSER GENERAL PUBLIC LICENSE
+                       Version 3, 29 June 2007
+
+ Copyright (C) 2007 Free Software Foundation, Inc. <https://fsf.org/>
+ Everyone is permitted to copy and distribute verbatim copies
+ of this license document, but changing it is not allowed.
+
+
+  This version of the GNU Lesser General Public License incorporates
+the terms and conditions of version 3 of the GNU General Public
+License, supplemented by the additional permissions listed below.
+
+  0. Additional Definitions.
+
+  As used herein, "this License" refers to version 3 of the GNU Lesser
+General Public License, and the "GNU GPL" refers to version 3 of the GNU
+General Public License.
+
+  "The Library" refers to a covered work governed by this License,
+other than an Application or a Combined Work as defined below.
+
+  An "Application" is any work that makes use of an interface provided
+by the Library, but which is not otherwise based on the Library.
+Defining a subclass of a class defined by the Library is deemed a mode
+of using an interface provided by the Library.
+
+  A "Combined Work" is a work produced by combining or linking an
+Application with the Library.  The particular version of the Library
+with which the Combined Work was made is also called the "Linked
+Version".
+
+  The "Minimal Corresponding Source" for a Combined Work means the
+Corresponding Source for the Combined Work, excluding any source code
+for portions of the Combined Work that, considered in isolation, are
+based on the Application, and not on the
+
+FFmpegBuild (https://github.com/superuser404notfound/FFmpegBuild)
+Prebuilt AetherLibav* FFmpeg libraries linked into LocalPlayerEngine.framework
+are licensed under GNU LGPL v2.1 or later. Source code and build scripts are
+available at the repository URL above.

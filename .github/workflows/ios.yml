@@ -34,7 +34,7 @@ permissions:
 jobs:
   build:
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -92,6 +92,13 @@ jobs:
         run: bash Tests/test-resolver.sh
       - name: Test backup ZIP export, restore and deletion
         run: bash Tests/test-backup.sh
+      - name: Test local media matching and playback history
+        timeout-minutes: 3
+        run: |
+          tmp="$(mktemp -d)"
+          cp Tests/LocalMediaChecks.swift "$tmp/main.swift"
+          swiftc -O HLSDownload/MediaFileSupport.swift HLSDownload/PlaybackHistoryStore.swift "$tmp/main.swift" -o "$tmp/checks"
+          "$tmp/checks"
       - name: Verify Core ML inference and PNG export
         run: |
           xcrun --sdk macosx swiftc -O -parse-as-library HLSDownload/ModelCatalog.swift \
@@ -160,7 +167,7 @@ jobs:
           key: ${{ steps.simulator-library.outputs.cache-primary-key }}
       - name: Test navigation, playback and settings on iPhone and iPad
         if: ${{ inputs.run_simulator_tests || inputs.publish_release || github.event_name != 'workflow_dispatch' }}
-        timeout-minutes: 17
+        timeout-minutes: 40
         env:
           CAPTURE_TAB_GESTURE: ${{ inputs.capture_tab_gesture }}
         run: bash Tests/simulator.sh

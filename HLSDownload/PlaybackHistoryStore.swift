@@ -110,7 +110,8 @@ final class PlaybackHistoryStore {
     @discardableResult
     func recordPlayback(relativePath: String, position: Double, duration: Double,
                         audioTrackID: Int? = nil, subtitleTrackID: Int? = nil,
-                        externalSubtitleRef: String? = nil, playbackRate: Double = 1.0,
+                        externalSubtitleRef: String? = nil, clearExternalSubtitle: Bool = false,
+                        playbackRate: Double = 1.0,
                         bumpPlayCount: Bool = false) -> PlaybackProgressRecord {
         lock.lock(); defer { lock.unlock() }
         var record = state.progress[relativePath] ?? PlaybackProgressRecord(
@@ -123,7 +124,8 @@ final class PlaybackHistoryStore {
         if bumpPlayCount || record.playCount == 0 { record.playCount += 1 }
         if let audioTrackID { record.audioTrackID = audioTrackID }
         if let subtitleTrackID { record.subtitleTrackID = subtitleTrackID }
-        if let externalSubtitleRef { record.externalSubtitleRef = externalSubtitleRef }
+        if clearExternalSubtitle { record.externalSubtitleRef = nil }
+        else if let externalSubtitleRef { record.externalSubtitleRef = externalSubtitleRef }
         if playbackRate.isFinite, playbackRate > 0 { record.playbackRate = playbackRate }
         state.progress[relativePath] = record
         persistLocked()
