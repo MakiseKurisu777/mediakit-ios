@@ -41,7 +41,7 @@ final class LocalPlayerUITests: XCTestCase {
     private func waitProbe(_ key: String, equals expected: String, _ status: XCUIElement, timeout: TimeInterval = 20) -> Bool {
         let pred = NSPredicate { _, _ in
             guard status.exists else { return false }
-            return probeValue(key, in: status.label) == expected
+            return self.probeValue(key, in: status.label) == expected
         }
         return XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: pred, object: nil)], timeout: timeout) == .completed
     }
