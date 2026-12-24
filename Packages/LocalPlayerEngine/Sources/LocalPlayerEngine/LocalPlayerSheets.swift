@@ -646,6 +646,7 @@ struct MoreToolsSheetView: View {
                     }
                     if canUseInterpolation {
                         Button {
+                            session.openSheet(nil)
                             session.switchToInterpolationPlayer()
                         } label: {
                             Label("切换到补帧播放器（从当前进度继续）", systemImage: "sparkles.tv")

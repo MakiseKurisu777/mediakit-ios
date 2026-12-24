@@ -279,10 +279,21 @@ private final class MoviePresenterController: UIViewController, AVPlayerViewCont
         controller.presentationController?.delegate = self
     }
 
+    /// 切换引擎时播放器上可能还挂着 UIAlertController（补帧页“更多”菜单）或 SwiftUI sheet（全能页“更多”面板）。
+    /// 等这层弹出层收起后再 dismiss 播放器并呈现新引擎，避免 “dismiss/present while a presentation is in progress”。
+    private func runAfterPendingPresentationDismissal(_ controller: UIViewController, _ work: @escaping () -> Void) {
+        let dismissWork = { controller.dismiss(animated: false, completion: work) }
+        if controller.presentedViewController != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: dismissWork)
+        } else {
+            DispatchQueue.main.async(execute: dismissWork)
+        }
+    }
+
     private func switchToUniversal(request: MoviePlaybackRequest, host: UIViewController, scene: UIWindowScene, startTime: Double) {
         guard let controller = playback else { return }
         isSwitchingEngines = true
-        controller.dismiss(animated: false) { [weak self, weak host] in
+        runAfterPendingPresentationDismissal(controller) { [weak self, weak host] in
             guard let self, let host else { self?.isSwitchingEngines = false; return }
             self.playback = nil
             self.activeID = request.id
@@ -296,7 +307,7 @@ private final class MoviePresenterController: UIViewController, AVPlayerViewCont
     private func switchToInterpolation(request: MoviePlaybackRequest, host: UIViewController, scene: UIWindowScene, startTime: Double) {
         guard let controller = playback else { return }
         isSwitchingEngines = true
-        controller.dismiss(animated: false) { [weak self, weak host] in
+        runAfterPendingPresentationDismissal(controller) { [weak self, weak host] in
             guard let self, let host else { self?.isSwitchingEngines = false; return }
             self.playback = nil
             self.activeID = request.id
@@ -315,7 +326,7 @@ private final class MoviePresenterController: UIViewController, AVPlayerViewCont
     ) {
         guard let controller = playback else { return }
         isSwitchingEngines = true
-        controller.dismiss(animated: false) { [weak self, weak host] in
+        runAfterPendingPresentationDismissal(controller) { [weak self, weak host] in
             guard let self, let host else { self?.isSwitchingEngines = false; return }
             self.playback = nil
             self.activeID = request.id
