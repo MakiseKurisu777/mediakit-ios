@@ -311,10 +311,22 @@
             runOnlyForDeploymentPostprocessing = 0;
         };
 
+        400000000000000000000004 = {
+            isa = PBXCopyFilesBuildPhase;
+            buildActionMask = 2147483647;
+            dstPath = "";
+            dstSubfolderSpec = 10;
+            files = (
+                B36A32EEA1F26BC5512FF401,
+            );
+            name = "Embed Frameworks";
+            runOnlyForDeploymentPostprocessing = 0;
+        };
+
         500000000000000000000001 = {
             isa = PBXNativeTarget;
             buildConfigurationList = 600000000000000000000002;
-            buildPhases = (400000000000000000000001, 400000000000000000000003, 400000000000000000000002);
+            buildPhases = (400000000000000000000001, 400000000000000000000003, 400000000000000000000002, 400000000000000000000004);
             buildRules = ();
             dependencies = ();
             name = MediaKit;
@@ -390,6 +402,7 @@
             productName = LocalPlayerEngine;
         };
         B36A32EEA1F26BC5512FF3FF = {isa = PBXBuildFile; productRef = B219BEA9C49175AFB50C7F45; };
+        B36A32EEA1F26BC5512FF401 = {isa = PBXBuildFile; productRef = B219BEA9C49175AFB50C7F45; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
     };
     rootObject = 500000000000000000000002;
 }
