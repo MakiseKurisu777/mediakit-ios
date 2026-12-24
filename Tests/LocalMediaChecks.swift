@@ -46,7 +46,7 @@ enum LocalMediaChecks {
         expect(matches.count == 4, "expected 4 matching sidecars, got \(names)")
         expect(!names.contains(wrongEp.lastPathComponent), "episode 02 subtitle must not match episode 01")
         expect(names.contains(chsASS.lastPathComponent), "chs.ass matched")
-        expect(matches.first?.url == chsASS, "preferred zh sidecar should come first, got \(names)")
+        expect(matches.first?.url.lastPathComponent == chsASS.lastPathComponent, "preferred zh sidecar should come first, got \(names)")
 
         // 4. Relative paths and sibling natural order
         let doc = root.appendingPathComponent("Documents", isDirectory: true)
@@ -74,7 +74,7 @@ enum LocalMediaChecks {
         let reloaded = PlaybackHistoryStore(fileURL: storeURL)
         let rec = reloaded.progress(relativePath: videoRel)
         expect(rec?.position == 42 && rec?.audioTrackID == 1 && rec?.subtitleTrackID == -1 && rec?.playbackRate == 1.5, "progress persisted")
-        expect(rec?.externalSubtitleURL(videoURL: season.appendingPathComponent("第1集.mkv"), documentsURL: doc, sidecars: []) == sidecar, "subtitle ref resolves")
+        expect(rec?.externalSubtitleURL(videoURL: season.appendingPathComponent("第1集.mkv"), documentsURL: doc, sidecars: [])?.standardizedFileURL.path == sidecar.standardizedFileURL.path, "subtitle ref resolves")
 
         // 6. Bookmarks and non-destructive merge
         let bm = reloaded.addBookmark(relativePath: videoRel, seconds: 65)

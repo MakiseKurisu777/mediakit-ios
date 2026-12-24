@@ -186,8 +186,8 @@ enum MediaFileSupport {
     }
 
     static func relativePath(of url: URL, under base: URL) -> String? {
-        let root = base.standardizedFileURL.path
-        let target = url.standardizedFileURL.path
+        let root = base.standardizedFileURL.resolvingSymlinksInPath().path
+        let target = url.standardizedFileURL.resolvingSymlinksInPath().path
         if target == root { return "" }
         guard target.hasPrefix(root + "/") else { return nil }
         return String(target.dropFirst(root.count + 1))
