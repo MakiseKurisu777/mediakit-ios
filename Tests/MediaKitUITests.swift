@@ -10,19 +10,19 @@ final class MediaKitUITests: XCTestCase {
         app.launch()
         for (title, id) in [("下载", "downloads"), ("提取", "extract"), ("超分", "upscale")] {
             tool(title, id: id, in: app).tap()
-            app.buttons["app.settings"].tap()
+            app.buttons["app.settings"].firstMatch.tap()
             let backup = item("settings.backups", in: app)
             XCTAssertTrue(backup.waitForExistence(timeout: 5))
             XCTAssertTrue(item("settings.resolver", in: app).exists)
             if id == "downloads" {
                 backup.tap()
-                XCTAssertTrue(app.buttons["backup.create"].waitForExistence(timeout: 5))
-                XCTAssertTrue(app.buttons["backup.restore"].exists)
-                XCTAssertTrue(app.buttons["backup.location"].exists)
+                XCTAssertTrue(app.buttons["backup.create"].firstMatch.waitForExistence(timeout: 5))
+                XCTAssertTrue(app.buttons["backup.restore"].firstMatch.exists)
+                XCTAssertTrue(app.buttons["backup.location"].firstMatch.exists)
                 capture("BackupSettings", app)
                 app.navigationBars["备份与恢复"].buttons.firstMatch.tap()
             }
-            app.buttons["settings.done"].tap()
+            app.buttons["settings.done"].firstMatch.tap()
             XCTAssertTrue(tool(title, id: id, in: app).isSelected)
         }
     }
@@ -71,8 +71,8 @@ final class MediaKitUITests: XCTestCase {
         app.launch()
         for (title, id, action) in [("提取", "extract", "解析"), ("GitHub", "github", "打开仓库")] {
             tool(title, id: id, in: app).tap()
-            XCTAssertFalse(app.buttons["查看示例"].exists)
-            let submit = app.buttons[action]
+            XCTAssertFalse(app.buttons["查看示例"].firstMatch.exists)
+            let submit = app.buttons[action].firstMatch
             XCTAssertTrue(submit.waitForExistence(timeout: 5) && submit.isEnabled)
             submit.tap()
             XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
@@ -137,7 +137,7 @@ final class MediaKitUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         app.launch()
 
-        app.buttons["downloads.add"].tap()
+        app.buttons["downloads.add"].firstMatch.tap()
         let alert = app.alerts["新建文件夹"]
         XCTAssertTrue(alert.waitForExistence(timeout: 4))
         alert.textFields.firstMatch.tap()
@@ -149,9 +149,9 @@ final class MediaKitUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Clips"].waitForExistence(timeout: 4))
         XCTAssertTrue(app.staticTexts["文件夹是空的"].exists)
 
-        let browser = app.buttons["downloads.browser"]
+        let browser = app.buttons["downloads.browser"].firstMatch
         browser.tap()
-        let close = app.buttons["browser.close"]
+        let close = app.buttons["browser.close"].firstMatch
         let address = app.textFields["browser.address"]
         XCTAssertTrue(close.waitForExistence(timeout: 6) && close.isHittable)
         let downloads = tool("下载", id: "downloads", in: app)
@@ -161,14 +161,14 @@ final class MediaKitUITests: XCTestCase {
         capture("Browser", app)
         address.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 4))
-        app.buttons["取消"].tap()
+        app.buttons["取消"].firstMatch.tap()
         close.tap()
         XCTAssertTrue(app.navigationBars["Clips"].waitForExistence(timeout: 4))
         app.navigationBars["Clips"].buttons.firstMatch.tap()
         XCTAssertTrue(app.navigationBars["下载"].waitForExistence(timeout: 4))
 
-        app.buttons["downloads.select"].tap()
-        let move = app.buttons["downloads.move"]
+        app.buttons["downloads.select"].firstMatch.tap()
+        let move = app.buttons["downloads.move"].firstMatch
         XCTAssertTrue(move.exists && !move.isEnabled)
         findMovie("Interview A", in: app).tap()
         XCTAssertTrue(move.isEnabled)
@@ -176,8 +176,8 @@ final class MediaKitUITests: XCTestCase {
         XCTAssertTrue(move.label.contains("2"))
         capture("Selection", app)
         move.tap()
-        app.buttons["move.folder.Archive"].tap()
-        XCTAssertTrue(app.buttons["downloads.select"].waitForExistence(timeout: 5))
+        app.buttons["move.folder.Archive"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["downloads.select"].firstMatch.waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["Interview A"].exists)
         XCTAssertFalse(app.staticTexts["Interview B"].exists)
 
@@ -205,7 +205,7 @@ final class MediaKitUITests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
 
-        app.buttons["downloads.browser"].tap()
+        app.buttons["downloads.browser"].firstMatch.tap()
         let field = app.textFields["browser.address"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
@@ -215,26 +215,26 @@ final class MediaKitUITests: XCTestCase {
         XCTAssertTrue(demoButton.waitForExistence(timeout: 12))
         if UIDevice.current.userInterfaceIdiom == .phone {
             app.navigationBars["浏览器"].swipeDown()
-            XCTAssertTrue(app.buttons["downloads.browser"].waitForExistence(timeout: 5))
-            app.buttons["downloads.browser"].tap()
+            XCTAssertTrue(app.buttons["downloads.browser"].firstMatch.waitForExistence(timeout: 5))
+            app.buttons["downloads.browser"].firstMatch.tap()
             XCTAssertTrue(demoButton.waitForExistence(timeout: 5))
         }
         demoButton.tap()
-        app.buttons["browser.candidates"].tap()
+        app.buttons["browser.candidates"].firstMatch.tap()
         let candidate = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "index.m3u8")).firstMatch
         XCTAssertTrue(candidate.waitForExistence(timeout: 12))
         candidate.tap()
 
-        let download = app.buttons["下载为 MP4"]
+        let download = app.buttons["下载为 MP4"].firstMatch
         XCTAssertTrue(download.waitForExistence(timeout: 12))
         download.tap()
-        let status = app.buttons["browser.downloadStatus"]
+        let status = app.buttons["browser.downloadStatus"].firstMatch
         XCTAssertTrue(status.waitForExistence(timeout: 12))
-        XCTAssertTrue(app.buttons["browser.close"].isHittable)
+        XCTAssertTrue(app.buttons["browser.close"].firstMatch.isHittable)
         XCTAssertTrue(demoButton.exists)
 
-        let newTab = app.buttons["browser.newTab"]
-        if !newTab.isHittable { app.buttons["浏览器更多操作"].tap() }
+        let newTab = app.buttons["browser.newTab"].firstMatch
+        if !newTab.isHittable { app.buttons["浏览器更多操作"].firstMatch.tap() }
         XCTAssertTrue(newTab.waitForExistence(timeout: 6))
         newTab.tap()
         XCTAssertTrue(app.staticTexts["打开视频网页"].waitForExistence(timeout: 6))
@@ -247,8 +247,8 @@ final class MediaKitUITests: XCTestCase {
     }
 
     private func tool(_ title: String, id: String, in app: XCUIApplication) -> XCUIElement {
-        let tab = app.tabBars.buttons[title]
-        return tab.exists || UIDevice.current.userInterfaceIdiom != .pad ? tab : app.buttons[title]
+        let tab = app.tabBars.buttons[title].firstMatch
+        return tab.exists || UIDevice.current.userInterfaceIdiom != .pad ? tab : app.buttons[title].firstMatch
     }
 
     private func item(_ identifier: String, in app: XCUIApplication) -> XCUIElement {

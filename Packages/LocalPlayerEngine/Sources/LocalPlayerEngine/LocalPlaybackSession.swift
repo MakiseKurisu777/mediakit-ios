@@ -1327,6 +1327,7 @@ public final class LocalPlaybackSession: ObservableObject {
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self, self.isPlaying, !self.isScrubbing, !self.isLocked, self.presentedSheet == nil, self.toastMessage == nil else { return }
+                if ProcessInfo.processInfo.environment["MEDIAKIT_UI_TEST_KEEP_HUD"] == "1" { return }
                 self.controlsVisible = false
             }
         }

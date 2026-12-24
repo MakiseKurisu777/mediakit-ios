@@ -52,31 +52,6 @@ struct AppSettings: View {
                 } footer: {
                     Text("播放时优先实时补帧（约 2 倍帧率），顶部状态胶囊会一直显示实际状态：补帧运行中、未补帧原因或补帧失败。需要 iOS 26 及以上，仅支持 50 fps 以下、1080p 以内的 SDR 视频；HDR、高帧率、超过 1080p 或旧系统会使用原片播放并显示原因。画中画、投屏和字幕可在播放器右上角「⋯ → 用系统播放器打开」。")
                 }
-                Section {
-                    Picker("默认引擎", selection: $defaultPlayerEngine) {
-                        Text("自动（MKV 走全能 / MP4 补帧）").tag(PlaybackEngineKind.automatic.rawValue)
-                        Text("优先全能播放器").tag(PlaybackEngineKind.universal.rawValue)
-                        Text("仅 MP4/MOV 补帧（其他全格式仍用全能）").tag(PlaybackEngineKind.interpolation.rawValue)
-                    }
-                    .accessibilityIdentifier("settings.defaultEngine")
-                    Toggle("自动加载同目录外挂字幕", isOn: $autoLoadExternalSubtitles)
-                        .accessibilityIdentifier("settings.autoLoadSubtitles")
-                    Toggle("优先使用外挂字幕", isOn: $preferExternalSubtitles)
-                    Picker("首选字幕语言", selection: $preferredSubtitleLanguage) {
-                        Text("简体中文 / 中文").tag("zh")
-                        Text("日语").tag("ja")
-                        Text("英语").tag("en")
-                        Text("不指定").tag("none")
-                    }
-                    Toggle("记住并续播上次进度", isOn: $resumePlayback)
-                    Toggle("后台继续播放声音", isOn: $backgroundPlayback)
-                    Toggle("自动连播下一集", isOn: $autoPlayNextEpisode)
-                    Stepper("双击快进 / 快退 \(Int(doubleTapSeekSeconds)) 秒", value: $doubleTapSeekSeconds, in: 5...60, step: 5)
-                } header: {
-                    Text("本地播放器")
-                } footer: {
-                    Text("支持 MKV、WebM、AVI、TS、RMVB、FLV、WMV 等全格式与 SRT、ASS、SSA、VTT、PGS 字幕；支持内封与外挂双字幕、多音轨、章节、倍速、手势、画中画、定时关闭和进度记忆。把番剧放进「文件」App 的 MediaKit 文件夹（根目录或任意层级子目录）即可自动识别。")
-                }
                 Section("提取") {
                     NavigationLink {
                         ConnectionView()
@@ -101,6 +76,31 @@ struct AppSettings: View {
 
                 Section("关于") {
                     LabeledContent("版本", value: versionLabel)
+                }
+                Section {
+                    Picker("默认引擎", selection: $defaultPlayerEngine) {
+                        Text("自动（MKV 走全能 / MP4 补帧）").tag(PlaybackEngineKind.automatic.rawValue)
+                        Text("优先全能播放器").tag(PlaybackEngineKind.universal.rawValue)
+                        Text("仅 MP4/MOV 补帧（其他全格式仍用全能）").tag(PlaybackEngineKind.interpolation.rawValue)
+                    }
+                    .accessibilityIdentifier("settings.defaultEngine")
+                    Toggle("自动加载同目录外挂字幕", isOn: $autoLoadExternalSubtitles)
+                        .accessibilityIdentifier("settings.autoLoadSubtitles")
+                    Toggle("优先使用外挂字幕", isOn: $preferExternalSubtitles)
+                    Picker("首选字幕语言", selection: $preferredSubtitleLanguage) {
+                        Text("简体中文 / 中文").tag("zh")
+                        Text("日语").tag("ja")
+                        Text("英语").tag("en")
+                        Text("不指定").tag("none")
+                    }
+                    Toggle("记住并续播上次进度", isOn: $resumePlayback)
+                    Toggle("后台继续播放声音", isOn: $backgroundPlayback)
+                    Toggle("自动连播下一集", isOn: $autoPlayNextEpisode)
+                    Stepper("双击快进 / 快退 \(Int(doubleTapSeekSeconds)) 秒", value: $doubleTapSeekSeconds, in: 5...60, step: 5)
+                } header: {
+                    Text("本地播放器")
+                } footer: {
+                    Text("支持 MKV、WebM、AVI、TS、RMVB、FLV、WMV 等全格式与 SRT、ASS、SSA、VTT、PGS 字幕；支持内封与外挂双字幕、多音轨、章节、倍速、手势、画中画、定时关闭和进度记忆。把番剧放进「文件」App 的 MediaKit 文件夹（根目录或任意层级子目录）即可自动识别。")
                 }
             }
             .navigationTitle("设置")

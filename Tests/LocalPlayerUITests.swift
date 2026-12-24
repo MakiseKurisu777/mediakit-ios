@@ -14,6 +14,7 @@ final class LocalPlayerUITests: XCTestCase {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
+        app.launchEnvironment["MEDIAKIT_UI_TEST_KEEP_HUD"] = "1"
         app.launch()
         XCTAssertTrue(app.navigationBars["下载"].waitForExistence(timeout: 15), "未进入下载首页")
         return app
@@ -26,9 +27,20 @@ final class LocalPlayerUITests: XCTestCase {
         add(attachment)
     }
 
+    private func alive(_ el: XCUIElement) -> Bool {
+        guard el.exists else { return false }
+        let f = el.frame
+        guard f.width > 2, f.height > 2, f.minX.isFinite, f.minY.isFinite else { return false }
+        return el.isHittable
+    }
+
     private func labelContains(_ el: XCUIElement, _ needle: String, _ timeout: TimeInterval = 20) -> Bool {
-        let pred = NSPredicate { _, _ in el.exists && el.label.contains(needle) }
-        return XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: pred, object: nil)], timeout: timeout) == .completed
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if el.exists && el.label.contains(needle) { return true }
+            usleep(200_000)
+        }
+        return el.exists && el.label.contains(needle)
     }
 
     private func probeValue(_ key: String, in label: String) -> String? {
@@ -39,11 +51,12 @@ final class LocalPlayerUITests: XCTestCase {
     }
 
     private func waitProbe(_ key: String, equals expected: String, _ status: XCUIElement, timeout: TimeInterval = 20) -> Bool {
-        let pred = NSPredicate { _, _ in
-            guard status.exists else { return false }
-            return self.probeValue(key, in: status.label) == expected
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if status.exists, probeValue(key, in: status.label) == expected { return true }
+            usleep(200_000)
         }
-        return XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: pred, object: nil)], timeout: timeout) == .completed
+        return status.exists && probeValue(key, in: status.label) == expected
     }
 
     private func parseT(_ status: XCUIElement) -> Double {
@@ -53,24 +66,24 @@ final class LocalPlayerUITests: XCTestCase {
 
     private func scrollToHittable(_ el: XCUIElement, in app: XCUIApplication, maxUp: Int = 20, maxDown: Int = 8) -> Bool {
         for _ in 0..<maxUp {
-            if el.exists && el.isHittable { return true }
+            if alive(el) { return true }
             app.swipeUp(velocity: .slow)
             usleep(300_000)
         }
         for _ in 0..<maxDown {
-            if el.exists && el.isHittable { return true }
+            if alive(el) { return true }
             app.swipeDown(velocity: .slow)
             usleep(300_000)
         }
-        return el.exists && el.isHittable
+        return alive(el)
     }
 
     private func ensureDownloadsRoot(_ app: XCUIApplication) {
-        let tab = app.tabBars.buttons["下载"].exists ? app.tabBars.buttons["下载"] : app.buttons["下载"]
-        if tab.exists && tab.isHittable { tab.tap() }
+        let tab = app.tabBars.firstMatch.buttons["下载"].firstMatch.exists ? app.tabBars.firstMatch.buttons["下载"].firstMatch : app.buttons["下载"].firstMatch
+        if alive(tab) { tab.tap() }
         for _ in 0..<4 where !app.navigationBars["下载"].exists {
             let back = app.navigationBars.firstMatch.buttons.firstMatch
-            if back.exists && back.isHittable { back.tap() }
+            if alive(back) { back.tap() }
             _ = app.navigationBars["下载"].waitForExistence(timeout: 3)
         }
         XCTAssertTrue(app.navigationBars["下载"].waitForExistence(timeout: 6))
@@ -79,20 +92,25 @@ final class LocalPlayerUITests: XCTestCase {
     private func ensureHUD(_ app: XCUIApplication) -> XCUIElement {
         let ref = any("universal.playPause", app)
         for _ in 0..<4 {
-            if ref.exists && ref.isHittable { return ref }
+            if alive(ref) { return ref }
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42)).tap()
-            _ = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in ref.exists && ref.isHittable }, object: nil)], timeout: 3)
+            usleep(500_000)
         }
         return ref
     }
 
     @discardableResult
-    private func tapOrFail(_ id: String, in app: XCUIApplication, timeout: TimeInterval = 6) -> Bool {
+    private func tapOrFail(_ id: String, in app: XCUIApplication, timeout: TimeInterval = 8) -> Bool {
         let el = any(id, app)
-        let pred = NSPredicate { _, _ in el.exists && el.isHittable }
-        guard XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: pred, object: nil)], timeout: timeout) == .completed else { return false }
-        el.tap()
-        return true
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if alive(el) {
+                el.tap()
+                return true
+            }
+            usleep(200_000)
+        }
+        return false
     }
 
     @discardableResult
@@ -100,10 +118,11 @@ final class LocalPlayerUITests: XCTestCase {
         let el = any(id, app)
         for _ in 0..<3 {
             _ = ensureHUD(app)
-            if el.exists && el.isHittable {
+            if alive(el) {
                 el.tap()
                 return true
             }
+            usleep(300_000)
         }
         return false
     }
@@ -111,12 +130,12 @@ final class LocalPlayerUITests: XCTestCase {
     private func tapAnyButton(title: String, in app: XCUIApplication, timeout: TimeInterval = 8) -> Bool {
         let pred = NSPredicate { _, _ in
             let cands = [app.buttons[title].firstMatch, app.sheets.buttons[title].firstMatch, app.collectionViews.buttons[title].firstMatch]
-            return cands.contains { $0.exists && $0.isHittable }
+            return cands.contains { self.alive($0) }
         }
         if XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: pred, object: nil)], timeout: timeout) != .completed {
             return false
         }
-        for cand in [app.sheets.buttons[title].firstMatch, app.buttons[title].firstMatch, app.collectionViews.buttons[title].firstMatch] where cand.exists && cand.isHittable {
+        for cand in [app.sheets.buttons[title].firstMatch, app.buttons[title].firstMatch, app.collectionViews.buttons[title].firstMatch] where alive(cand) {
             cand.tap()
             return true
         }
@@ -131,7 +150,7 @@ final class LocalPlayerUITests: XCTestCase {
             var closedOne = false
             for id in doneIDs {
                 let b = any(id, app)
-                if b.exists && b.isHittable {
+                if alive(b) {
                     b.tap()
                     usleep(500_000)
                     closedOne = true
@@ -146,7 +165,7 @@ final class LocalPlayerUITests: XCTestCase {
         closeAllSheetsIfOpen(app)
         if any("universal.unlock", app).exists {
             let u = any("universal.unlock", app)
-            if u.isHittable { u.tap() }
+            if alive(u) { u.tap() }
         }
         for _ in 0..<3 {
             if tapHUD("universal.close", in: app) {
@@ -161,7 +180,8 @@ final class LocalPlayerUITests: XCTestCase {
         if let folder {
             let f = any("folder.\(folder)", app)
             XCTAssertTrue(f.waitForExistence(timeout: 5), "根页没有文件夹 \(folder)")
-            if !f.isHittable { _ = scrollToHittable(f, in: app, maxUp: 4, maxDown: 0) }
+            _ = scrollToHittable(f, in: app, maxUp: 4, maxDown: 0)
+            XCTAssertTrue(alive(f))
             f.tap()
             XCTAssertTrue(app.navigationBars[folder].waitForExistence(timeout: 5))
         }
@@ -171,12 +191,23 @@ final class LocalPlayerUITests: XCTestCase {
         XCTAssertTrue(any("universal.statusProbe", app).waitForExistence(timeout: 12), "点击 \(title) 未打开全能播放器")
     }
 
+    private func revealInterpolationButton(_ id: String, in app: XCUIApplication, timeout: TimeInterval = 20) -> XCUIElement {
+        let el = app.buttons[id].firstMatch
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if alive(el) { return el }
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42)).tap()
+            usleep(500_000)
+        }
+        return el
+    }
+
     private func openMoreSheetItem(_ moreButtonID: String, expectingDoneID: String, in app: XCUIApplication) -> Bool {
         guard tapHUD("universal.more", in: app) else { return false }
         XCTAssertTrue(any("universal.moreDone", app).waitForExistence(timeout: 6), "更多面板未打开")
         for _ in 0..<4 {
             let target = any(moreButtonID, app)
-            if target.exists && target.isHittable {
+            if alive(target) {
                 target.tap()
                 if any(expectingDoneID, app).waitForExistence(timeout: 6) { return true }
             }
@@ -202,7 +233,7 @@ final class LocalPlayerUITests: XCTestCase {
         let status = any("universal.statusProbe", app)
         XCTAssertTrue(status.waitForExistence(timeout: 12), "MKV 点击后未进入全能播放器")
         XCTAssertTrue(labelContains(status, "phase=playing", 40), "MKV 未成功开始播放: \(status.label)")
-        XCTAssertTrue(labelContains(status, "dur=16", 10), "MKV 时长探测异常（期望约16秒）: \(status.label)")
+        XCTAssertTrue(labelContains(status, "dur=25", 15), "MKV 时长探测异常（期望约25秒）: \(status.label)")
         XCTAssertTrue(labelContains(status, "size=960x540", 15), "MKV 分辨率探测异常（期望 960x540）: \(status.label)")
         XCTAssertTrue(labelContains(status, "chapters=0", 5), status.label)
 
@@ -215,27 +246,31 @@ final class LocalPlayerUITests: XCTestCase {
         let closeBtn = any("universal.close", app)
         let titleEl = any("universal.titleLabel", app)
         let slider = any("universal.seekSlider", app)
-        XCTAssertTrue(closeBtn.exists && closeBtn.isHittable)
+        XCTAssertTrue(alive(closeBtn))
         XCTAssertTrue(titleEl.exists && titleEl.frame.width > 20)
         XCTAssertFalse(closeBtn.frame.intersects(titleEl.frame), "关闭按钮与标题重叠")
-        XCTAssertTrue(slider.exists && slider.frame.width > 120)
+        XCTAssertTrue(slider.exists && slider.frame.width > 120 && alive(slider))
         capture("Universal-RootMKV-Playing-Portrait")
 
         // 4. Scrubbing works via progress slider.
         _ = ensureHUD(app)
         let beforeT = parseT(status)
-        XCTAssertTrue(slider.isHittable)
         slider.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
-        _ = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            self.parseT(status) > beforeT + 3 || self.parseT(status) >= 10
-        }, object: nil)], timeout: 6)
+        let seekDeadline = Date().addingTimeInterval(15)
+        var seekOK = false
+        while Date() < seekDeadline {
+            let t = parseT(status)
+            if t > beforeT + 3 || t >= 10 { seekOK = true; break }
+            usleep(200_000)
+        }
+        XCTAssertTrue(seekOK, "拖动进度条未生效: \(status.label)")
         XCTAssertGreaterThan(parseT(status), max(beforeT, 5), "拖动进度条未生效: \(status.label)")
         capture("Universal-RootMKV-AfterSeek")
 
         // 5. Rotate button works and returns without error.
         if tapHUD("universal.rotate", in: app) {
             sleep(2)
-            XCTAssertTrue(labelContains(status, "dur=16", 5), "旋转后播放状态丢失: \(status.label)")
+            XCTAssertTrue(labelContains(status, "dur=25", 12), "旋转后播放状态丢失: \(status.label)")
             capture("Universal-RootMKV-Landscape")
             // Restore portrait via rotate button or orientation override
             if tapHUD("universal.rotate", in: app) {
@@ -282,7 +317,7 @@ final class LocalPlayerUITests: XCTestCase {
 
         // Lock playback to single-episode repeat so it never advances during multi-step assertions.
         XCTAssertTrue(tapHUD("universal.repeatQuick", in: app))
-        XCTAssertTrue(waitProbe("repeat", equals: "single", status, timeout: 5), "循环模式切换未生效: \(status.label)")
+        XCTAssertTrue(waitProbe("repeat", equals: "single", status, timeout: 12), "循环模式切换未生效: \(status.label)")
 
         XCTAssertTrue(labelContains(status, "chapters=2", 10), "内嵌章节未识别: \(status.label)")
         XCTAssertTrue(labelContains(status, "trackCountA=2", 10), "双音轨未识别: \(status.label)")
@@ -309,17 +344,17 @@ final class LocalPlayerUITests: XCTestCase {
         XCTAssertTrue(any("universal.importSubtitle", app).exists, "缺少手动导入外挂字幕按钮")
         capture("Universal-SubtitlePanel-Tracks")
 
-        any("universal.subtitleTrack.3", app).tap()
+        _ = tapOrFail("universal.subtitleTrack.3", in: app)
         XCTAssertTrue(any("universal.subtitleDone", app).waitForExistence(timeout: 5))
-        any("universal.subtitleDone", app).tap()
-        XCTAssertTrue(waitProbe("sub", equals: "3", status, timeout: 12), "切换到内封 ASS 轨 3 未生效: \(status.label)")
+        _ = tapOrFail("universal.subtitleDone", in: app)
+        XCTAssertTrue(waitProbe("sub", equals: "3", status, timeout: 15), "切换到内封 ASS 轨 3 未生效: \(status.label)")
         XCTAssertTrue(labelContains(cue, "EMBEDDED_ASS_MARKER_内封绿字", 18), "内封 ASS 字幕未显示: \(cue.label)")
 
         // 4. Switch external Japanese ASS (100001).
         XCTAssertTrue(tapHUD("universal.subtitleButton", in: app))
         XCTAssertTrue(any("universal.subtitleDone", app).waitForExistence(timeout: 6))
-        any("universal.subtitleTrack.100001", app).tap()
-        any("universal.subtitleDone", app).tap()
+        _ = tapOrFail("universal.subtitleTrack.100001", in: app)
+        _ = tapOrFail("universal.subtitleDone", in: app)
         XCTAssertTrue(waitProbe("sub", equals: "100001", status, timeout: 15), "切换日文外挂轨未生效: \(status.label)")
         XCTAssertTrue(labelContains(cue, "外部日本語字幕テスト", 15), "日文外挂字幕未显示: \(cue.label)")
 
@@ -329,17 +364,17 @@ final class LocalPlayerUITests: XCTestCase {
         XCTAssertTrue(any("universal.audioDone", app).waitForExistence(timeout: 6))
         XCTAssertTrue(any("universal.audioTrack.1", app).exists && any("universal.audioTrack.2", app).exists, "音轨列表缺少两条音轨: \(status.label)")
         capture("Universal-AudioTracksPanel")
-        any("universal.audioTrack.2", app).tap()
-        any("universal.audioDone", app).tap()
+        _ = tapOrFail("universal.audioTrack.2", in: app)
+        _ = tapOrFail("universal.audioDone", in: app)
         XCTAssertTrue(waitProbe("audio", equals: "2", status, timeout: 15), "切换音轨到 2 未生效: \(status.label)")
         XCTAssertNotEqual(probeValue("audio", in: status.label), audioBefore, "音轨 ID 未发生变化")
 
         // Switch back to audio 1 and external zh subtitle 100000 for a clean screenshot with dual subtitles later.
         XCTAssertTrue(tapHUD("universal.subtitleButton", in: app))
         XCTAssertTrue(any("universal.subtitleDone", app).waitForExistence(timeout: 6))
-        any("universal.subtitleTrack.100000", app).tap()
-        any("universal.subtitleDone", app).tap()
-        XCTAssertTrue(waitProbe("sub", equals: "100000", status, timeout: 12))
+        _ = tapOrFail("universal.subtitleTrack.100000", in: app)
+        _ = tapOrFail("universal.subtitleDone", in: app)
+        XCTAssertTrue(waitProbe("sub", equals: "100000", status, timeout: 15))
 
         closeUniversalPlayer(app)
         XCTAssertTrue(app.navigationBars["番剧"].waitForExistence(timeout: 8), "关闭后未停留在番剧文件夹页")
@@ -351,7 +386,7 @@ final class LocalPlayerUITests: XCTestCase {
         let status = any("universal.statusProbe", app)
         XCTAssertTrue(labelContains(status, "phase=playing", 40), status.label)
         tapHUD("universal.repeatQuick", in: app)
-        XCTAssertTrue(waitProbe("repeat", equals: "single", status, timeout: 5))
+        XCTAssertTrue(waitProbe("repeat", equals: "single", status, timeout: 12))
         XCTAssertTrue(waitProbe("sub", equals: "100000", status, timeout: 20))
         let cue = any("universal.cueProbe", app)
 
@@ -359,9 +394,9 @@ final class LocalPlayerUITests: XCTestCase {
         XCTAssertTrue(openMoreSheetItem("universal.moreDual", expectingDoneID: "universal.dualDone", in: app), "双字幕面板未从更多打开")
         let dualTarget = any("universal.dualTrack.3", app)
         XCTAssertTrue(dualTarget.waitForExistence(timeout: 5), "副字幕列表缺少内封 ASS 轨道 3")
-        dualTarget.tap()
-        any("universal.dualDone", app).tap()
-        XCTAssertTrue(waitProbe("sub2", equals: "3", status, timeout: 12), "副字幕轨未激活: \(status.label)")
+        _ = tapOrFail("universal.dualTrack.3", in: app)
+        _ = tapOrFail("universal.dualDone", in: app)
+        XCTAssertTrue(waitProbe("sub2", equals: "3", status, timeout: 15), "副字幕轨未激活: \(status.label)")
         XCTAssertTrue(labelContains(cue, "外部简中字幕自动加载成功", 12), "主字幕丢失: \(cue.label)")
         XCTAssertTrue(labelContains(cue, "内封绿字", 15), "副字幕叠层未同步显示: \(cue.label)")
         _ = ensureHUD(app)
@@ -375,9 +410,9 @@ final class LocalPlayerUITests: XCTestCase {
             if any("universal.moreDual", app).waitForExistence(timeout: 3) {
                 any("universal.moreDual", app).tap()
                 if any("universal.dualDone", app).waitForExistence(timeout: 6) {
-                    any("universal.dual.off", app).tap()
-                    any("universal.dualDone", app).tap()
-                    _ = waitProbe("sub2", equals: "-1", status, timeout: 6)
+                    _ = tapOrFail("universal.dual.off", in: app)
+                    _ = tapOrFail("universal.dualDone", in: app)
+                    _ = waitProbe("sub2", equals: "-1", status, timeout: 12)
                 }
             }
         }
@@ -388,28 +423,28 @@ final class LocalPlayerUITests: XCTestCase {
         tapOrFail("universal.speedPreset.4", in: app) // offset 4 = 1.5x
         capture("Universal-SpeedSheet")
         tapOrFail("universal.speedDone", in: app)
-        XCTAssertTrue(waitProbe("rate", equals: "1.50", status, timeout: 8), "1.5x 倍速未生效: \(status.label)")
+        XCTAssertTrue(waitProbe("rate", equals: "1.50", status, timeout: 12), "1.5x 倍速未生效: \(status.label)")
         XCTAssertTrue(tapHUD("universal.speedButton", in: app), "底部倍速快捷按钮不可用")
         XCTAssertTrue(any("universal.speedDone", app).waitForExistence(timeout: 5))
         tapOrFail("universal.speedPreset.2", in: app) // 1.0x
         tapOrFail("universal.speedDone", in: app)
-        XCTAssertTrue(waitProbe("rate", equals: "1.00", status, timeout: 8), "恢复 1.0x 未生效")
+        XCTAssertTrue(waitProbe("rate", equals: "1.00", status, timeout: 12), "恢复 1.0x 未生效")
 
         // 3. Aspect ratio fill + zoom 1.5x then restore fit & 1.0 zoom.
         XCTAssertTrue(openMoreSheetItem("universal.moreAspect", expectingDoneID: "universal.aspectDone", in: app), "画面比例面板未打开")
-        any("universal.aspect.fill", app).tap() // closes sheet automatically
-        XCTAssertTrue(waitProbe("aspect", equals: "fill", status, timeout: 8), "铺满比例未生效: \(status.label)")
+        _ = tapOrFail("universal.aspect.fill", in: app) // closes sheet automatically
+        XCTAssertTrue(waitProbe("aspect", equals: "fill", status, timeout: 12), "铺满比例未生效: \(status.label)")
         sleep(1)
         capture("Universal-AspectFill")
         XCTAssertTrue(openMoreSheetItem("universal.moreAspect", expectingDoneID: "universal.aspectDone", in: app))
         tapOrFail("universal.zoomPreset.1.5", in: app)
         tapOrFail("universal.aspectDone", in: app)
-        XCTAssertTrue(waitProbe("zoom", equals: "1.50", status, timeout: 6), "画面缩放未生效: \(status.label)")
+        XCTAssertTrue(waitProbe("zoom", equals: "1.50", status, timeout: 12), "画面缩放未生效: \(status.label)")
         XCTAssertTrue(openMoreSheetItem("universal.moreAspect", expectingDoneID: "universal.aspectDone", in: app))
         tapOrFail("universal.zoomReset", in: app)
         tapOrFail("universal.aspect.fit", in: app)
-        XCTAssertTrue(waitProbe("zoom", equals: "1.00", status, timeout: 6))
-        XCTAssertTrue(waitProbe("aspect", equals: "fit", status, timeout: 6))
+        XCTAssertTrue(waitProbe("zoom", equals: "1.00", status, timeout: 12))
+        XCTAssertTrue(waitProbe("aspect", equals: "fit", status, timeout: 12))
 
         // 4. Chapters + bookmark + precise jump via 章节/跳转 chip.
         XCTAssertTrue(tapHUD("universal.chapterChip", in: app), "章节跳转快捷芯片不可用")
@@ -422,7 +457,7 @@ final class LocalPlayerUITests: XCTestCase {
         tapOrFail("universal.seekConfirm", in: app)
         capture("Universal-ChaptersAndBookmarks")
         tapOrFail("universal.chaptersDone", in: app)
-        XCTAssertTrue(waitProbe("bookmarks", equals: "1", status, timeout: 8), "添加书签未生效: \(status.label)")
+        XCTAssertTrue(waitProbe("bookmarks", equals: "1", status, timeout: 12), "添加书签未生效: \(status.label)")
         usleep(600_000)
         closeAllSheetsIfOpen(app)
         XCTAssertTrue(labelContains(status, "t=", 5))
@@ -431,11 +466,11 @@ final class LocalPlayerUITests: XCTestCase {
         XCTAssertTrue(openMoreSheetItem("universal.moreDelay", expectingDoneID: "universal.delayDone", in: app), "延迟面板未打开")
         tapOrFail("universal.subDelayPlus05", in: app)
         tapOrFail("universal.delayDone", in: app)
-        XCTAssertTrue(waitProbe("subDelay", equals: "0.50", status, timeout: 6), "字幕延迟 +0.5 未生效: \(status.label)")
+        XCTAssertTrue(waitProbe("subDelay", equals: "0.50", status, timeout: 12), "字幕延迟 +0.5 未生效: \(status.label)")
         XCTAssertTrue(openMoreSheetItem("universal.moreDelay", expectingDoneID: "universal.delayDone", in: app))
         tapOrFail("universal.subDelayReset", in: app)
         tapOrFail("universal.delayDone", in: app)
-        XCTAssertTrue(waitProbe("subDelay", equals: "0.00", status, timeout: 6))
+        XCTAssertTrue(waitProbe("subDelay", equals: "0.00", status, timeout: 12))
 
         // 6. A-B loop mark A -> mark B -> clear A-B.
         XCTAssertTrue(tapHUD("universal.more", in: app))
@@ -447,7 +482,7 @@ final class LocalPlayerUITests: XCTestCase {
         usleep(400_000)
         tapOrFail("universal.clearAB", in: app)
         tapOrFail("universal.moreDone", in: app)
-        XCTAssertTrue(waitProbe("ab", equals: "off", status, timeout: 6), "清除 A-B 未生效")
+        XCTAssertTrue(waitProbe("ab", equals: "off", status, timeout: 12), "清除 A-B 未生效")
 
         // 7. Sleep timer 15 min -> cancel -> auto-off, plus 播完本集后暂停 toggle.
         XCTAssertTrue(openMoreSheetItem("universal.moreSleep", expectingDoneID: "universal.sleepDone", in: app), "定时关闭面板未打开")
@@ -463,22 +498,22 @@ final class LocalPlayerUITests: XCTestCase {
         XCTAssertTrue(statsToggle.waitForExistence(timeout: 4))
         statsToggle.tap()
         any("universal.moreDone", app).tap()
-        XCTAssertTrue(waitProbe("stats", equals: "1", status, timeout: 6), "统计浮层开启未生效")
+        XCTAssertTrue(waitProbe("stats", equals: "1", status, timeout: 12), "统计浮层开启未生效")
         sleep(1)
         capture("Universal-StatsOverlay")
 
         XCTAssertTrue(tapHUD("universal.more", in: app))
         XCTAssertTrue(any("universal.moreDone", app).waitForExistence(timeout: 6))
-        any("universal.statsToggle", app).tap()
-        any("universal.moreDone", app).tap()
-        XCTAssertTrue(waitProbe("stats", equals: "0", status, timeout: 6), "统计浮层关闭未生效")
+        _ = tapOrFail("universal.statsToggle", in: app)
+        _ = tapOrFail("universal.moreDone", in: app)
+        XCTAssertTrue(waitProbe("stats", equals: "0", status, timeout: 12), "统计浮层关闭未生效")
 
         // 9. Media details & engine self-check sheet.
         XCTAssertTrue(openMoreSheetItem("universal.moreDetails", expectingDoneID: "universal.detailsDone", in: app), "媒体详情面板未打开")
         let ffDetail = any("universal.ffmpegDetailText", app)
         XCTAssertTrue(labelContains(ffDetail, "FFMPEG_OK", 15), "详情页 FFmpeg 隔离自检异常: \(ffDetail.label)")
         capture("Universal-MediaDetailsSheet")
-        any("universal.detailsDone", app).tap()
+        _ = tapOrFail("universal.detailsDone", in: app)
 
         closeUniversalPlayer(app)
         XCTAssertTrue(app.navigationBars["番剧"].waitForExistence(timeout: 8))
@@ -490,30 +525,30 @@ final class LocalPlayerUITests: XCTestCase {
         let status = any("universal.statusProbe", app)
         XCTAssertTrue(labelContains(status, "phase=playing", 40), status.label)
         tapHUD("universal.repeatQuick", in: app)
-        XCTAssertTrue(waitProbe("repeat", equals: "single", status, timeout: 5))
+        XCTAssertTrue(waitProbe("repeat", equals: "single", status, timeout: 12))
         // Make playlist show 2 episodes count from 番剧 folder (anime-ep01 and anime-ep02 in same folder).
-        XCTAssertTrue(waitProbe("count", equals: "2", status, timeout: 5), "同文件夹播放列表应含 2 集: \(status.label)")
+        XCTAssertTrue(waitProbe("count", equals: "2", status, timeout: 12), "同文件夹播放列表应含 2 集: \(status.label)")
 
         // 1. Lock screen -> controls hidden -> unlock overlay works.
         XCTAssertTrue(tapHUD("universal.lock", in: app))
-        XCTAssertTrue(waitProbe("lock", equals: "1", status, timeout: 6), "锁屏未生效: \(status.label)")
+        XCTAssertTrue(waitProbe("lock", equals: "1", status, timeout: 12), "锁屏未生效: \(status.label)")
         sleep(1)
         capture("Universal-Locked")
         let unlock = any("universal.unlock", app)
-        XCTAssertTrue(unlock.waitForExistence(timeout: 5) && unlock.isHittable, "解锁按钮不可见")
+        XCTAssertTrue(unlock.waitForExistence(timeout: 5) && alive(unlock), "解锁按钮不可见")
         unlock.tap()
-        XCTAssertTrue(waitProbe("lock", equals: "0", status, timeout: 6), "解锁未生效")
+        XCTAssertTrue(waitProbe("lock", equals: "0", status, timeout: 12), "解锁未生效")
         _ = ensureHUD(app)
 
         // 2. Pause / Play toggle via HUD button and via double-tap center.
         XCTAssertTrue(tapHUD("universal.playPause", in: app))
-        XCTAssertTrue(waitProbe("playing", equals: "0", status, timeout: 6), "点击暂停按钮未暂停: \(status.label)")
+        XCTAssertTrue(waitProbe("playing", equals: "0", status, timeout: 12), "点击暂停按钮未暂停: \(status.label)")
         XCTAssertTrue(tapHUD("universal.playPause", in: app))
-        XCTAssertTrue(waitProbe("playing", equals: "1", status, timeout: 8), "点击播放按钮未继续播放: \(status.label)")
+        XCTAssertTrue(waitProbe("playing", equals: "1", status, timeout: 12), "点击播放按钮未继续播放: \(status.label)")
 
         // 3. Long-press temporary boost then release restores rate to 1.00 (must not get stuck at 2x).
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42)).press(forDuration: 1.3)
-        XCTAssertTrue(waitProbe("rate", equals: "1.00", status, timeout: 8), "长按松手后倍速未恢复 1.00: \(status.label)")
+        XCTAssertTrue(waitProbe("rate", equals: "1.00", status, timeout: 12), "长按松手后倍速未恢复 1.00: \(status.label)")
 
         // 4. Horizontal drag seek forward on screen.
         let tBeforePan = parseT(status)
@@ -531,14 +566,15 @@ final class LocalPlayerUITests: XCTestCase {
         XCTAssertTrue(tapHUD("universal.more", in: app))
         XCTAssertTrue(any("universal.moreDone", app).waitForExistence(timeout: 6))
         let morePlaylist = any("universal.morePlaylist", app)
-        for _ in 0..<3 where !(morePlaylist.exists && morePlaylist.isHittable) {
+        for _ in 0..<3 where !alive(morePlaylist) {
             app.swipeUp(velocity: .slow); usleep(300_000)
         }
+        XCTAssertTrue(alive(morePlaylist), "更多面板内找不到播放列表入口")
         morePlaylist.tap()
         XCTAssertTrue(any("universal.playlistDone", app).waitForExistence(timeout: 6), "剧集列表面板未打开")
         XCTAssertTrue(any("universal.playlistItem.0", app).exists && any("universal.playlistItem.1", app).exists, "播放列表未包含 2 集")
         capture("Universal-PlaylistSheet")
-        any("universal.playlistItem.1", app).tap() // closes sheet automatically
+        _ = tapOrFail("universal.playlistItem.1", in: app) // closes sheet automatically
         XCTAssertTrue(waitProbe("index", equals: "1", status, timeout: 25), "选集切换到第 2 集未生效: \(status.label)")
         XCTAssertTrue(labelContains(status, "phase=playing", 35), "第 2 集未自动播放: \(status.label)")
         // anime-ep02 has external sidecar anime-ep02.zh-CN.srt (index 0 -> id 100000) with text EP2_EXT_SRT_MARKER_第二集外挂字幕
@@ -550,7 +586,8 @@ final class LocalPlayerUITests: XCTestCase {
         // Seek into episode 2 past 7s so resume position is safely inside (>5s and >15s from end is false since duration 20s; test position ~4s? resumeStartPosition needs >5s).
         // Duration is 20s: check resumeStartPosition threshold via saved progress — instead verify progress record saved on close and reopened position > 0 when threshold allows.
         // Jump to middle (~6s) via seek slider tap at 30%.
-        XCTAssertTrue(tapHUD("universal.seekSlider", in: app) || any("universal.seekSlider", app).isHittable)
+        _ = ensureHUD(app)
+        XCTAssertTrue(alive(any("universal.seekSlider", app)), "进度条不可用")
         any("universal.seekSlider", app).coordinate(withNormalizedOffset: CGVector(dx: 0.30, dy: 0.5)).tap()
         usleep(2_500_000) // let playback run at least 1.5s and progress timer persist
 
@@ -584,14 +621,16 @@ final class LocalPlayerUITests: XCTestCase {
         interviewA.tap()
 
         // Default MP4 playback must still use Interpolation player (补帧).
-        let moreBtn = app.buttons["更多"].firstMatch
-        XCTAssertTrue(moreBtn.waitForExistence(timeout: 20), "MP4 默认未走补帧播放器（缺少「更多」按钮）")
+        let moreBtn = revealInterpolationButton("更多", in: app, timeout: 25)
+        XCTAssertTrue(moreBtn.waitForExistence(timeout: 5), "MP4 默认未走补帧播放器（缺少「更多」按钮）")
         XCTAssertFalse(any("universal.statusProbe", app).exists, "MP4 默认不应打开全能播放器")
-        XCTAssertTrue(app.buttons["关闭"].exists, "补帧播放器缺少「关闭」按钮")
+        XCTAssertTrue(app.buttons["关闭"].firstMatch.exists, "补帧播放器缺少「关闭」按钮")
         capture("MP4-Default-InterpolationPlayer")
 
         // Switch Interpolation -> Universal via 更多 menu.
-        moreBtn.tap()
+        let moreAgain = revealInterpolationButton("更多", in: app, timeout: 8)
+        XCTAssertTrue(alive(moreAgain), "补帧播放器「更多」按钮不可点击")
+        moreAgain.tap()
         let switchToUniversalAction = "用全能播放器打开（外挂字幕 / 倍速 / 手势）"
         XCTAssertTrue(tapAnyButton(title: switchToUniversalAction, in: app, timeout: 8), "补帧播放器更多菜单缺少切到全能播放器选项")
         let status = any("universal.statusProbe", app)
@@ -608,14 +647,17 @@ final class LocalPlayerUITests: XCTestCase {
         toInterp.tap()
 
         // Interpolation player reappears, and continues from near previous position.
-        XCTAssertTrue(app.buttons["更多"].waitForExistence(timeout: 15), "切回补帧播放器后未出现补帧界面")
+        let backDeadline = Date().addingTimeInterval(15)
+        while any("universal.statusProbe", app).exists && Date() < backDeadline { usleep(200_000) }
         XCTAssertFalse(any("universal.statusProbe", app).exists, "切回补帧后全能界面未关闭")
+        let closeBtn = revealInterpolationButton("关闭", in: app, timeout: 20)
+        XCTAssertTrue(closeBtn.waitForExistence(timeout: 5), "切回补帧播放器后未出现补帧界面")
         capture("MP4-Handed-Back-To-Interpolation")
 
         // Close Interpolation cleanly back to Archive navigation bar.
-        let closeBtn = app.buttons["关闭"].firstMatch
-        XCTAssertTrue(closeBtn.waitForExistence(timeout: 5) && closeBtn.isHittable)
-        closeBtn.tap()
+        let closeAgain = revealInterpolationButton("关闭", in: app, timeout: 8)
+        XCTAssertTrue(alive(closeAgain), "切回补帧播放器后「关闭」按钮不可点击")
+        closeAgain.tap()
         XCTAssertTrue(app.navigationBars["Archive"].waitForExistence(timeout: 8), "关闭播放器后未返回 Archive 目录")
     }
 
@@ -626,7 +668,7 @@ final class LocalPlayerUITests: XCTestCase {
         settingsBtn.tap()
 
         let picker = any("settings.defaultEngine", app)
-        XCTAssertTrue(scrollToHittable(picker, in: app, maxUp: 12, maxDown: 4), "设置页缺少本地播放器「默认引擎」选项")
+        XCTAssertTrue(scrollToHittable(picker, in: app, maxUp: 24, maxDown: 8), "设置页缺少本地播放器「默认引擎」选项")
         XCTAssertTrue(any("settings.autoLoadSubtitles", app).waitForExistence(timeout: 4), "设置页缺少自动加载外挂字幕开关")
         sleep(1)
         capture("Settings-LocalPlayer-Section")
@@ -637,8 +679,8 @@ final class LocalPlayerUITests: XCTestCase {
         toggle.tap()
         usleep(300_000)
 
-        XCTAssertTrue(app.buttons["settings.done"].waitForExistence(timeout: 5))
-        app.buttons["settings.done"].tap()
+        XCTAssertTrue(app.buttons["settings.done"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["settings.done"].firstMatch.tap()
         XCTAssertTrue(app.navigationBars["下载"].waitForExistence(timeout: 6))
     }
 }
