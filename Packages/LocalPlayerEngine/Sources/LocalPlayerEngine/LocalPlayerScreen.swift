@@ -11,7 +11,11 @@ struct LocalPlayerScreen: View {
     var body: some View {
         GeometryReader { geo in
             let isLandscape = geo.size.width > geo.size.height
-            let horizontalInset = max(12, max(geo.safeAreaInsets.leading, geo.safeAreaInsets.trailing))
+            // The root GeometryReader ignores the safe area so video/subtitles/gestures are full-bleed,
+            // which zeroes `geo.safeAreaInsets`; read the real insets from the window instead and keep
+            // HUD controls clear of the Dynamic Island, status bar and home indicator.
+            let safe = windowSafeAreaInsets
+            let horizontalInset = max(12, max(safe.left, safe.right))
 
             ZStack {
                 Color.black.ignoresSafeArea()
@@ -38,18 +42,18 @@ struct LocalPlayerScreen: View {
                 } else {
                     if session.controlsVisible {
                         VStack(spacing: 0) {
-                            topBar(horizontalInset: horizontalInset)
+                            topBar(horizontalInset: horizontalInset, topInset: safe.top)
                             Spacer(minLength: 0)
-                            bottomBar(geo: geo, isLandscape: isLandscape, horizontalInset: horizontalInset)
+                            bottomBar(geo: geo, isLandscape: isLandscape, horizontalInset: horizontalInset, bottomInset: safe.bottom)
                         }
                         .transition(.opacity)
                     }
                     if session.statsVisible {
-                        statsOverlay(horizontalInset: horizontalInset, topInset: session.controlsVisible ? geo.safeAreaInsets.top + 72 : 20)
+                        statsOverlay(horizontalInset: horizontalInset, topInset: session.controlsVisible ? safe.top + 72 : max(20, safe.top + 8))
                     }
                 }
 
-                hudLayer(in: geo)
+                hudLayer(in: geo, safe: safe)
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
@@ -120,7 +124,14 @@ struct LocalPlayerScreen: View {
         .allowsHitTesting(false)
     }
 
-    private func topBar(horizontalInset: CGFloat) -> some View {
+    private var windowSafeAreaInsets: UIEdgeInsets {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        let window = scene?.windows.first(where: { $0.isKeyWindow }) ?? scene?.windows.first
+        return window?.safeAreaInsets ?? .zero
+    }
+
+    private func topBar(horizontalInset: CGFloat, topInset: CGFloat) -> some View {
         HStack(spacing: 10) {
             Button {
                 session.close()
@@ -187,11 +198,11 @@ struct LocalPlayerScreen: View {
             .accessibilityLabel("旋转屏幕")
         }
         .padding(.horizontal, horizontalInset + 4)
-        .padding(.top, 8)
+        .padding(.top, topInset + 8)
         .padding(.bottom, 8)
         .background(
             LinearGradient(colors: [Color.black.opacity(0.78), Color.black.opacity(0)], startPoint: .top, endPoint: .bottom)
-                .frame(height: 96)
+                .frame(height: topInset + 96)
                 .allowsHitTesting(false),
             alignment: .top
         )
@@ -205,7 +216,7 @@ struct LocalPlayerScreen: View {
             .contentShape(Rectangle())
     }
 
-    private func bottomBar(geo: GeometryProxy, isLandscape: Bool, horizontalInset: CGFloat) -> some View {
+    private func bottomBar(geo: GeometryProxy, isLandscape: Bool, horizontalInset: CGFloat, bottomInset: CGFloat) -> some View {
         let displayTime = session.isScrubbing ? session.scrubPreviewTime : session.currentTime
         return VStack(spacing: isLandscape ? 4 : 8) {
             if session.isScrubbing {
@@ -323,7 +334,7 @@ struct LocalPlayerScreen: View {
             .frame(maxWidth: .infinity)
         }
         .padding(.horizontal, horizontalInset)
-        .padding(.bottom, max(8, geo.safeAreaInsets.bottom + (isLandscape ? 2 : 6)))
+        .padding(.bottom, max(8, bottomInset + (isLandscape ? 2 : 6)))
         .padding(.top, 8)
         .background(
             LinearGradient(colors: [Color.black.opacity(0), Color.black.opacity(0.85)], startPoint: .top, endPoint: .bottom)
@@ -420,8 +431,8 @@ struct LocalPlayerScreen: View {
                 }
                 .accessibilityIdentifier("universal.unlock")
                 .accessibilityLabel("解锁屏幕")
-                .padding(.trailing, 28 + geo.safeAreaInsets.trailing)
-                .padding(.bottom, 32 + geo.safeAreaInsets.bottom)
+                .padding(.trailing, 28 + windowSafeAreaInsets.right)
+                .padding(.bottom, 32 + windowSafeAreaInsets.bottom)
             }
         }
     }
@@ -445,7 +456,7 @@ struct LocalPlayerScreen: View {
         .accessibilityIdentifier("universal.statsOverlay")
     }
 
-    private func hudLayer(in geo: GeometryProxy) -> some View {
+    private func hudLayer(in geo: GeometryProxy, safe: UIEdgeInsets) -> some View {
         ZStack {
             if let toast = session.toastMessage {
                 Text(toast)
@@ -455,7 +466,7 @@ struct LocalPlayerScreen: View {
                     .padding(.vertical, 10)
                     .background(Color.black.opacity(0.85), in: Capsule())
                     .overlay(Capsule().stroke(Color.white.opacity(0.15)))
-                    .position(x: geo.size.width / 2, y: max(54, geo.safeAreaInsets.top + 58))
+                    .position(x: geo.size.width / 2, y: max(54, safe.top + 58))
                     .accessibilityIdentifier("universal.toast")
             }
             if let hud = session.gestureHUDText {
@@ -478,7 +489,7 @@ struct LocalPlayerScreen: View {
                             .padding(.vertical, 6)
                             .background(Color.black.opacity(0.65), in: Capsule())
                             .padding(.leading, 16)
-                            .padding(.top, max(16, geo.safeAreaInsets.top + 8))
+                            .padding(.top, max(16, safe.top + 8))
                         Spacer()
                     }
                     Spacer()

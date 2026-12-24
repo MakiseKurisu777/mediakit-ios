@@ -388,7 +388,15 @@ public final class LocalPlaybackSession: ObservableObject {
             e.setSoftwareSubtitleDelay(subtitleDelay)
             e.setAudioDelay(audioDelay)
 
-            duration = e.duration > 0 ? e.duration : (probe?.durationSeconds ?? 0)
+            let loadedDuration = e.duration > 0 ? e.duration : (probe?.durationSeconds ?? 0)
+            if start > 0.05, loadedDuration > 0, start >= loadedDuration - 0.1 {
+                // AetherEngine treats end-of-media as terminal and parks in `.loading` when asked to start
+                // at/after the end (happens when handing off from the interpolation player right as the clip
+                // finishes). Restart cleanly from the beginning instead of getting stuck on a black frame.
+                await loadCurrentItem(startPosition: 0, autoplay: autoplay, keepAudio: keepAudio)
+                return
+            }
+            duration = loadedDuration
             currentTime = e.currentTime
             let w = Int(probe?.videoWidth ?? 0)
             let h = Int(probe?.videoHeight ?? 0)
@@ -498,47 +506,54 @@ public final class LocalPlaybackSession: ObservableObject {
 
     private func tick() {
         guard let e = engine else { return }
-        if e.duration > 0 { duration = e.duration }
+        if e.duration > 0, abs(e.duration - duration) > 0.0005 { duration = e.duration }
         if !isScrubbing {
-            currentTime = max(0, e.currentTime)
+            let t = max(0, e.currentTime)
+            if abs(t - currentTime) > 0.0005 { currentTime = t }
         }
         switch e.state {
         case .idle:
-            if phase != .loading { phase = .idle }
+            if phase != .loading && phase != .idle { phase = .idle }
         case .loading:
-            phase = .loading
+            if phase != .loading { phase = .loading }
         case .playing:
-            phase = .playing
-            isPlaying = true
-            hasHandledEnd = false
+            if phase != .playing { phase = .playing }
+            if !isPlaying { isPlaying = true }
+            if hasHandledEnd { hasHandledEnd = false }
         case .paused:
-            phase = .paused
-            isPlaying = false
+            if phase != .paused { phase = .paused }
+            if isPlaying { isPlaying = false }
         case .seeking:
-            if phase != .loading { phase = .seeking }
+            if phase != .loading && phase != .seeking { phase = .seeking }
         case .ended:
             // A reload/replay is in flight (e.g. repeat-single restart); the old session stays
             // `.ended` until e.load() swaps it, so don't re-enter end handling.
             if phase == .loading { break }
-            phase = .ended
-            isPlaying = false
+            if phase != .ended { phase = .ended }
+            if isPlaying { isPlaying = false }
             if !hasHandledEnd {
                 hasHandledEnd = true
                 handleReachedEnd()
             }
         case .error(let message):
-            phase = .error(message)
-            isPlaying = false
+            let newPhase = LocalPlaybackPhase.error(message)
+            if phase != newPhase { phase = newPhase }
+            if isPlaying { isPlaying = false }
             if loadErrorMessage == nil { loadErrorMessage = message }
         @unknown default:
             break
         }
 
-        activeAudioTrackID = e.activeAudioTrackIndex
-        activeSubtitleTrackID = e.activeSubtitleTrackIndex
-        activeSecondarySubtitleTrackID = e.activeSecondarySubtitleTrackIndex
-        pipIsPossible = pipSession?.isPossible ?? false
-        pipIsActive = pipSession?.isActive ?? false
+        let newAudioID = e.activeAudioTrackIndex
+        if activeAudioTrackID != newAudioID { activeAudioTrackID = newAudioID }
+        let newSubID = e.activeSubtitleTrackIndex
+        if activeSubtitleTrackID != newSubID { activeSubtitleTrackID = newSubID }
+        let newSub2ID = e.activeSecondarySubtitleTrackIndex
+        if activeSecondarySubtitleTrackID != newSub2ID { activeSecondarySubtitleTrackID = newSub2ID }
+        let newPipPossible = pipSession?.isPossible ?? false
+        if pipIsPossible != newPipPossible { pipIsPossible = newPipPossible }
+        let newPipActive = pipSession?.isActive ?? false
+        if pipIsActive != newPipActive { pipIsActive = newPipActive }
 
         if Int(currentTime * 2) != Int(Date().timeIntervalSince1970 * 2) || phase == .playing {
             syncTracksAndChapters(from: e)
@@ -555,9 +570,10 @@ public final class LocalPlaybackSession: ObservableObject {
         if tickCounter % 20 == 1 || ffmpegBindingSummary.contains("PENDING") {
             let b = LocalEngineDiagnostics.symbolImageReport()
             let verdictOK = LocalEngineDiagnostics.isFFmpegVerdictHealthy()
-            ffmpegBindingHealthy = verdictOK
+            if ffmpegBindingHealthy != verdictOK { ffmpegBindingHealthy = verdictOK }
             let verdict = LocalEngineDiagnostics.ffmpegVerdictLine()
-            ffmpegBindingSummary = (verdictOK ? "FFMPEG_OK " : "FFMPEG_BAD ") + (verdict.isEmpty ? "等待引擎自检…" : verdict) + " | " + b.detail
+            let summary = (verdictOK ? "FFMPEG_OK " : "FFMPEG_BAD ") + (verdict.isEmpty ? "等待引擎自检…" : verdict) + " | " + b.detail
+            if ffmpegBindingSummary != summary { ffmpegBindingSummary = summary }
         }
     }
 
@@ -610,8 +626,18 @@ public final class LocalPlaybackSession: ObservableObject {
 
     private func refreshOverlayNow(from e: AetherEngine) {
         let tRef = e.sourceTime - subtitleDelay
-        primaryOverlay = makeOverlayCues(e.subtitleCues, tRef: tRef, prefix: "p")
-        secondaryOverlay = makeOverlayCues(e.secondarySubtitleCues, tRef: tRef, prefix: "s")
+        let newPrimary = makeOverlayCues(e.subtitleCues, tRef: tRef, prefix: "p")
+        if !Self.sameOverlay(newPrimary, primaryOverlay) { primaryOverlay = newPrimary }
+        let newSecondary = makeOverlayCues(e.secondarySubtitleCues, tRef: tRef, prefix: "s")
+        if !Self.sameOverlay(newSecondary, secondaryOverlay) { secondaryOverlay = newSecondary }
+    }
+
+    private static func sameOverlay(_ a: [LocalOverlayCue], _ b: [LocalOverlayCue]) -> Bool {
+        guard a.count == b.count else { return false }
+        for (x, y) in zip(a, b) where x.id != y.id || x.plainText != y.plainText {
+            return false
+        }
+        return true
     }
 
     private func makeOverlayCues(_ cues: [SubtitleCue], tRef: Double, prefix: String) -> [LocalOverlayCue] {
@@ -1109,16 +1135,17 @@ public final class LocalPlaybackSession: ObservableObject {
             let remaining = Int(ceil(deadline.timeIntervalSinceNow))
             if remaining <= 0 {
                 sleepDeadline = nil
-                sleepRemainingText = nil
+                if sleepRemainingText != nil { sleepRemainingText = nil }
                 pause()
                 toast("定时关闭：已暂停播放")
             } else {
-                sleepRemainingText = remaining >= 60 ? String(format: "%d分%02d秒", remaining / 60, remaining % 60) : "\(remaining)秒"
+                let text = remaining >= 60 ? String(format: "%d分%02d秒", remaining / 60, remaining % 60) : "\(remaining)秒"
+                if sleepRemainingText != text { sleepRemainingText = text }
             }
         } else if sleepAfterCurrentEpisode {
-            sleepRemainingText = "本集结束"
+            if sleepRemainingText != "本集结束" { sleepRemainingText = "本集结束" }
         } else {
-            sleepRemainingText = nil
+            if sleepRemainingText != nil { sleepRemainingText = nil }
         }
     }
 

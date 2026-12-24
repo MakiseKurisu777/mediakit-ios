@@ -34,7 +34,7 @@ permissions:
 jobs:
   build:
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -167,7 +167,7 @@ jobs:
           key: ${{ steps.simulator-library.outputs.cache-primary-key }}
       - name: Test navigation, playback and settings on iPhone and iPad
         if: ${{ inputs.run_simulator_tests || inputs.publish_release || github.event_name != 'workflow_dispatch' }}
-        timeout-minutes: 40
+        timeout-minutes: 80
         env:
           CAPTURE_TAB_GESTURE: ${{ inputs.capture_tab_gesture }}
         run: bash Tests/simulator.sh

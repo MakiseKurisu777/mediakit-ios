@@ -241,6 +241,7 @@ struct DualSubtitleSheetView: View {
 struct ChaptersBookmarksSheetView: View {
     @ObservedObject var session: LocalPlaybackSession
     @State private var seekText = ""
+    @FocusState private var seekFocused: Bool
 
     var body: some View {
         NavigationStack {
@@ -250,15 +251,12 @@ struct ChaptersBookmarksSheetView: View {
                         TextField("例如 00:03 或 3", text: $seekText)
                             .keyboardType(.numbersAndPunctuation)
                             .textFieldStyle(.roundedBorder)
+                            .focused($seekFocused)
+                            .submitLabel(.go)
+                            .onSubmit { jumpToTypedTime() }
+                            .simultaneousGesture(TapGesture().onEnded { seekFocused = true })
                             .accessibilityIdentifier("universal.seekField")
-                        Button("跳转") {
-                            guard let sec = LocalSubtitleImportFilter.seconds(from: seekText) else {
-                                session.showToast("时间格式不正确")
-                                return
-                            }
-                            session.seekExact(seconds: sec)
-                            session.openSheet(nil)
-                        }
+                        Button("跳转") { jumpToTypedTime() }
                         .buttonStyle(.borderedProminent)
                         .accessibilityIdentifier("universal.seekConfirm")
                     }
@@ -323,6 +321,16 @@ struct ChaptersBookmarksSheetView: View {
                 }
             }
         }
+    }
+
+    private func jumpToTypedTime() {
+        guard let sec = LocalSubtitleImportFilter.seconds(from: seekText) else {
+            session.showToast("时间格式不正确")
+            return
+        }
+        seekFocused = false
+        session.seekExact(seconds: sec)
+        session.openSheet(nil)
     }
 
     private func jumpFraction(_ f: Double) {

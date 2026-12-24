@@ -43,14 +43,31 @@ final class MediaKitUITests: XCTestCase {
             return
         }
         let before = String(describing: position.value ?? "")
-        position.coordinate(withNormalizedOffset: CGVector(dx: 0.18, dy: 0.5))
-            .press(forDuration: 0.1, thenDragTo: position.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5)))
-        let changed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            String(describing: position.value ?? "") != before
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 3), .completed)
+        // UISlider-style scrubbers only respond when the drag starts on the thumb, so start from the
+        // current percentage reported in the slider's value instead of a fixed point on the track.
+        func thumbFraction(_ raw: String) -> CGFloat {
+            let digits = raw.filter { $0.isNumber || $0 == "." }
+            let pct = Double(digits) ?? 0
+            return CGFloat(max(0.02, min(0.9, pct / 100)))
+        }
+        var after = before
+        var lastValue = before
+        for attempt in 0..<2 {
+            let target: CGFloat = attempt == 0 ? 0.72 : 0.55
+            position.coordinate(withNormalizedOffset: CGVector(dx: thumbFraction(lastValue), dy: 0.5))
+                .press(forDuration: 0.15, thenDragTo: position.coordinate(withNormalizedOffset: CGVector(dx: target, dy: 0.5)))
+            let deadline = Date().addingTimeInterval(8)
+            while Date() < deadline {
+                after = String(describing: position.value ?? "")
+                if after != before { break }
+                usleep(250_000)
+            }
+            if after != before { break }
+            lastValue = after
+        }
         XCTAssertTrue(position.exists)
-        print("Native playback position after a single drag: \(before) → \(String(describing: position.value ?? ""))")
+        XCTAssertNotEqual(after, before, "原生播放器拖动进度条后进度未变化: \(before)")
+        print("Native playback position after a single drag: \(before) → \(after)")
         capture("ScrubbedPlayer", app)
         let screen = app.frame
         let topLeadingButtons = app.buttons.allElementsBoundByIndex.filter {

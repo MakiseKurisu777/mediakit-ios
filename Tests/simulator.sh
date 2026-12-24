@@ -17,37 +17,10 @@ xcode=(xcodebuild -project MediaKit.xcodeproj -scheme MediaKit -derivedDataPath 
 app="$derived/Build/Products/Debug-iphonesimulator/MediaKit.app"
 
 mkdir -p Build/Previews
-device=
-recording_pid=
-stop_recording() {
-    if [[ -n "$recording_pid" ]]; then
-        kill -INT "$recording_pid" 2>/dev/null || true
-        wait "$recording_pid" || true
-        recording_pid=
-    fi
-}
-cleanup() {
-    stop_recording
-    if [[ -n "$device" ]]; then
-        xcrun simctl shutdown "$device" || true
-        xcrun simctl delete "$device" || true
-    fi
-}
-trap cleanup EXIT
 
-verify_movies() {
-    local container
-    container="$(xcrun simctl get_app_container "$device" "$bundle" data 2>/dev/null)" || return 1
-    local movies="$container/Documents/MP4"
-    [[ ! -e "$movies/Interview A.mp4" && ! -e "$movies/Interview B.mp4" ]] &&
-        cmp -s "$original" "$movies/Archive/Interview A.mp4" &&
-        cmp -s "$sample" "$movies/Archive/Interview A (2).mp4" &&
-        cmp -s "$sample" "$movies/Archive/Interview B.mp4"
-}
-
-failures=0
-for family in iPhone iPad; do
-    runtime="$(xcrun simctl list -j runtimes available | python3 -c '
+resolve_runtime() {
+    local family="$1"
+    xcrun simctl list -j runtimes available | python3 -c '
 import json, re, sys
 family = sys.argv[1]
 runtimes = [
@@ -58,8 +31,12 @@ if not runtimes:
     raise SystemExit("No general-purpose iOS simulator runtime is installed.")
 older = [item for item in runtimes if item["version"].startswith("18.")] if family == "iPad" else []
 print(max(older or runtimes, key=lambda item: tuple(map(int, item["version"].split("."))))["identifier"])
-' "$family")"
-    type="$(xcrun simctl list -j devicetypes | python3 -c '
+' "$family"
+}
+
+resolve_type() {
+    local family="$1" runtime="$2"
+    xcrun simctl list -j devicetypes | python3 -c '
 import json, sys
 family, runtime = sys.argv[1:]
 preferred = "iPhone 17 Pro Max"
@@ -67,12 +44,22 @@ if family == "iPad":
     preferred = "iPad Pro (11-inch) (3rd generation)" if ".iOS-18-" in runtime else "iPad Pro 11-inch (M5)"
 types = [item for item in json.load(sys.stdin)["devicetypes"] if item["name"].startswith(family)]
 print(next((item for item in types if item["name"] == preferred), types[-1])["identifier"])
-' "$family" "$runtime")"
-    printf 'UI test destination: %s %s\n' "$family" "$runtime"
+' "$family" "$runtime"
+}
+
+# Runs one simulator family (device create/boot, fixtures, UI tests, attachment export, cleanup).
+# Invoked in the background once per family so iPhone and iPad run concurrently; the shared
+# build-for-testing product is read-only from here on.
+run_family() {
+    local family="$1" xctestrun="$2" runtime type device recording_pid="" result test_pid disk_verified=0
+    runtime="$(resolve_runtime "$family")"
+    type="$(resolve_type "$family" "$runtime")"
+    printf 'UI test destination [%s]: %s %s\n' "$family" "$family" "$runtime"
     device="$(xcrun simctl create "MediaKit $family" "$type" "$runtime")"
     xcrun simctl boot "$device"
     xcrun simctl bootstatus "$device" -b
     xcrun simctl install "$device" "$app"
+    local container movies sample original
     container="$(xcrun simctl get_app_container "$device" "$bundle" data)"
     movies="$container/Documents/MP4"
     mkdir -p "$movies/Archive"
@@ -85,8 +72,7 @@ print(next((item for item in types if item["name"] == preferred), types[-1])["id
     cp "$sample" "$movies/Interview B.mp4"
     cp "$sample" "$movies/Interview A.mp4"
 
-    fix="Tests/Fixtures"
-    anime_dir="$container/Documents/番剧"
+    local fix="$root/Tests/Fixtures" anime_dir="$container/Documents/番剧" deep_dir
     deep_dir="$anime_dir/第二季"
     mkdir -p "$anime_dir" "$deep_dir"
     cp "$fix/root-mkv.mkv" "$container/Documents/根目录视频.mkv"
@@ -99,36 +85,73 @@ print(next((item for item in types if item["name"] == preferred), types[-1])["id
     touch -t 202401010000 "$container/Documents/根目录视频.mkv" "$anime_dir"/anime-ep01.* "$anime_dir"/anime-ep02.* "$deep_dir/特别篇03.mkv"
 
     result="$root/Build/$family.xcresult"
+    rm -rf "$result"
     if [[ "$family" = iPhone && "${CAPTURE_TAB_GESTURE:-false}" = true ]]; then
         xcrun simctl io "$device" recordVideo --codec=h264 --force "$root/Build/iPhone-tab-check.mov" &
         recording_pid=$!
     fi
-    "${xcode[@]}" -destination "id=$device" -parallel-testing-enabled NO \
-        -resultBundlePath "$result" test-without-building &
+    local -a test_cmd
+    if [[ -n "$xctestrun" ]]; then
+        test_cmd=(xcodebuild test-without-building -xctestrun "$xctestrun" -destination "id=$device"
+            -parallel-testing-enabled NO -resultBundlePath "$result")
+    else
+        test_cmd=("${xcode[@]}" -destination "id=$device" -parallel-testing-enabled NO
+            -resultBundlePath "$result" test-without-building)
+    fi
+    "${test_cmd[@]}" &
     test_pid=$!
-    disk_verified=0
     # Xcode can replace or remove the tested app's data container during test cleanup.
     while kill -0 "$test_pid" 2>/dev/null; do
-        if verify_movies; then
+        if verify_movies "$device"; then
             disk_verified=1
             break
         fi
         sleep 2
     done
+    local failed=0
     if wait "$test_pid"; then
-        if [[ "$disk_verified" = 1 ]] || verify_movies; then
+        if [[ "$disk_verified" = 1 ]] || verify_movies "$device"; then
             printf 'Verified both moved files and the original same-name file on %s.\n' "$family"
         else
             printf 'Could not verify moved files in the active %s simulator container.\n' "$family" >&2
-            failures=$((failures + 1))
+            failed=1
         fi
     else
-        failures=$((failures + 1))
+        failed=1
     fi
-    stop_recording
+    if [[ -n "$recording_pid" ]]; then
+        kill -INT "$recording_pid" 2>/dev/null || true
+        wait "$recording_pid" || true
+    fi
     xcrun xcresulttool export attachments --path "$result" --output-path "$root/Build/Previews/$family" || true
-    cleanup
-    device=
-done
+    xcrun simctl shutdown "$device" || true
+    xcrun simctl delete "$device" || true
+    return "$failed"
+}
 
-test "$failures" = 0
+verify_movies() {
+    local device="$1" container movies
+    container="$(xcrun simctl get_app_container "$device" "$bundle" data 2>/dev/null)" || return 1
+    movies="$container/Documents/MP4"
+    [[ ! -e "$movies/Interview A.mp4" && ! -e "$movies/Interview B.mp4" ]] &&
+        cmp -s "$original" "$movies/Archive/Interview A.mp4" &&
+        cmp -s "$sample" "$movies/Archive/Interview A (2).mp4" &&
+        cmp -s "$sample" "$movies/Archive/Interview B.mp4"
+}
+
+xctestrun="$(find "$derived/Build/Products" -name '*.xctestrun' -type f 2>/dev/null | head -n 1 || true)"
+if [[ -n "$xctestrun" ]]; then
+    printf 'Using prebuilt xctestrun: %s\n' "$xctestrun"
+fi
+
+# Run both families concurrently: each has its own simulator, app container and result bundle.
+set +e
+run_family iPhone "$xctestrun" &
+pid_iphone=$!
+run_family iPad "$xctestrun" &
+pid_ipad=$!
+wait "$pid_iphone"; status_iphone=$?
+wait "$pid_ipad"; status_ipad=$?
+set -e
+printf 'Simulator test results: iPhone=%s iPad=%s\n' "$status_iphone" "$status_ipad"
+test "$status_iphone" = 0 && test "$status_ipad" = 0

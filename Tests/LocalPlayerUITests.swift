@@ -142,6 +142,43 @@ final class LocalPlayerUITests: XCTestCase {
         return done.exists
     }
 
+    /// Taps the time-entry field until the software keyboard actually appears, then types digits via the
+    /// on-screen keys. iOS 26 occasionally drops the first synthetic tap on a sheet TextField; retrying the
+    /// tap (with slightly different hit points) is deterministic, whereas calling typeText unfocused aborts
+    /// the whole test with "Neither element nor any descendant has keyboard focus".
+    @discardableResult
+    private func typeIntoSeekField(_ text: String, in app: XCUIApplication) -> Bool {
+        let field = any("universal.seekField", app)
+        let keyboard = app.keyboards.firstMatch
+        for attempt in 0..<4 {
+            if keyboard.exists { break }
+            guard alive(field) else { return false }
+            switch attempt {
+            case 0: field.tap()
+            case 1: field.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)).tap()
+            case 2: field.doubleTap()
+            default: field.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).tap()
+            }
+            if keyboard.waitForExistence(timeout: 3) { break }
+        }
+        guard keyboard.exists else { return false }
+        for ch in text {
+            let key = app.keys[String(ch)]
+            guard key.waitForExistence(timeout: 3) else { return false }
+            key.tap()
+        }
+        return true
+    }
+
+    private func waitTimeNear(_ target: Double, status: XCUIElement, tolerance: Double = 1.5, timeout: TimeInterval = 12) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if abs(parseT(status) - target) <= tolerance { return true }
+            usleep(200_000)
+        }
+        return abs(parseT(status) - target) <= tolerance
+    }
+
     @discardableResult
     private func pausePlayback(_ status: XCUIElement, in app: XCUIApplication, timeout: TimeInterval = 12) -> Bool {
         if status.exists, probeValue("playing", in: status.label) == "0" { return true }
@@ -526,16 +563,15 @@ final class LocalPlayerUITests: XCTestCase {
         XCTAssertTrue(any("universal.addBookmark", app).exists)
         tapOrFail("universal.addBookmark", in: app)
         let seekField = any("universal.seekField", app)
-        seekField.tap()
-        seekField.typeText("12")
-        tapOrFail("universal.seekConfirm", in: app)
+        XCTAssertTrue(seekField.waitForExistence(timeout: 5), "章节面板缺少精确跳转输入框")
+        XCTAssertTrue(typeIntoSeekField("12", in: app), "精确跳转输入框未获得键盘焦点: \(status.label)")
+        XCTAssertTrue(tapOrFail("universal.seekConfirm", in: app), "精确跳转确认按钮不可点击")
+        XCTAssertTrue(waitTimeNear(12, status: status, tolerance: 1.5, timeout: 15), "精确跳转到 12 秒未生效: \(status.label)")
         XCTAssertTrue(waitProbe("bookmarks", equals: "1", status, timeout: 12), "添加书签未生效: \(status.label)")
-        _ = labelContains(status, "t=12", 6)
         _ = ensureHUD(app)
         capture("Universal-AfterChapterJump")
         usleep(600_000)
         closeAllSheetsIfOpen(app)
-        XCTAssertTrue(labelContains(status, "t=", 5))
 
         // 5. Subtitle & audio delay controls.
         XCTAssertTrue(openMoreSheetItem("universal.moreDelay", expectingDoneID: "universal.delayDone", in: app), "延迟面板未打开")
