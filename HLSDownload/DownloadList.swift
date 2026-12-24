@@ -347,6 +347,7 @@ private struct DownloadList: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("library.openPlayer")
+            }
             .padding(16)
             .background(Palette.surface, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
             .listRowInsets(EdgeInsets())
