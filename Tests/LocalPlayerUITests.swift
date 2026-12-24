@@ -163,12 +163,17 @@ final class LocalPlayerUITests: XCTestCase {
         let slider = any("universal.seekSlider", app)
         guard alive(slider) else { return parseT(status) }
         let dur = Double(probeValue("dur", in: status.label) ?? "") ?? 0
-        let cur = parseT(status)
-        let curFrac: CGFloat = dur > 0 ? CGFloat(max(0.02, min(0.98, cur / dur))) : 0.02
         let targetFrac = max(0.02, min(0.98, fraction))
-        slider.coordinate(withNormalizedOffset: CGVector(dx: curFrac, dy: 0.5))
-            .press(forDuration: 0.05, thenDragTo: slider.coordinate(withNormalizedOffset: CGVector(dx: targetFrac, dy: 0.5)))
-        usleep(900_000)
+        for attempt in 0..<3 {
+            let cur = parseT(status)
+            let curFrac: CGFloat = dur > 0 ? CGFloat(max(0.02, min(0.98, cur / dur))) : 0.02
+            slider.coordinate(withNormalizedOffset: CGVector(dx: curFrac, dy: 0.5))
+                .press(forDuration: 0.05, thenDragTo: slider.coordinate(withNormalizedOffset: CGVector(dx: targetFrac, dy: 0.5)))
+            usleep(800_000)
+            let now = parseT(status)
+            if dur <= 0 || abs(now / dur - Double(targetFrac)) < 0.12 || attempt == 2 { return now }
+            usleep(300_000)
+        }
         return parseT(status)
     }
 
