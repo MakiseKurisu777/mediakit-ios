@@ -265,17 +265,25 @@ struct FrameInterpolationMediaInfo {
 
 enum FrameInterpolationSupport {
     static var isAvailable: Bool {
+        #if targetEnvironment(simulator)
+        return false
+        #else
         if #available(iOS 26.0, *) {
             return VTLowLatencyFrameInterpolationConfiguration.isSupported
         }
         return false
+        #endif
     }
 
     static var deviceSupportLabel: String {
+        #if targetEnvironment(simulator)
+        return "模拟器不支持实时补帧"
+        #else
         if #available(iOS 26.0, *) {
             return VTLowLatencyFrameInterpolationConfiguration.isSupported ? "支持实时补帧" : "当前设备不支持"
         }
         return "需要 iOS 26 及以上"
+        #endif
     }
 
     static var systemLabel: String {
@@ -362,6 +370,7 @@ enum FrameInterpolationSupport {
     }
 }
 
+#if !targetEnvironment(simulator)
 @available(iOS 26.0, *)
 private final class FrameInterpolationStartOperation: @unchecked Sendable {
     private let processor: VTFrameProcessor
@@ -376,10 +385,23 @@ private final class FrameInterpolationStartOperation: @unchecked Sendable {
         try processor.startSession(configuration: configuration)
     }
 }
+#endif
 
 @available(iOS 26.0, *)
 @MainActor
 final class FrameInterpolator: FrameInterpolationEngineProtocol {
+#if targetEnvironment(simulator)
+    var onEvent: ((FrameInterpolationEngineEvent) -> Void)?
+
+    func prepare(width: Int, height: Int) async -> Result<FrameInterpolationPreparation, FrameInterpolationFallbackReason> {
+        .failure(.configurationUnavailable)
+    }
+
+    func attach(videoOutput: AVPlayerItemVideoOutput, layer: AVSampleBufferDisplayLayer) {}
+    func update(itemTime: CMTime) {}
+    func reset() {}
+    func stop() async {}
+#else
     private enum Fault: LocalizedError {
         case missingImageBuffer
         case missingPool
@@ -742,6 +764,7 @@ private extension CMSampleBuffer {
         }
         return sampleBuffer
     }
+#endif
 }
 
 private struct FrameInterpolationPlan {
