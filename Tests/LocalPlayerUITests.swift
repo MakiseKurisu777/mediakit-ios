@@ -249,22 +249,22 @@ final class LocalPlayerUITests: XCTestCase {
         XCTAssertTrue(alive(closeBtn))
         XCTAssertTrue(titleEl.exists && titleEl.frame.width > 20)
         XCTAssertFalse(closeBtn.frame.intersects(titleEl.frame), "关闭按钮与标题重叠")
-        XCTAssertTrue(slider.exists && slider.frame.width > 120 && alive(slider))
+        XCTAssertTrue(slider.exists && slider.frame.width > 120, "进度条不可用: \(slider.exists ? "\(slider.frame)" : "不存在")")
         capture("Universal-RootMKV-Playing-Portrait")
 
         // 4. Scrubbing works via progress slider.
         _ = ensureHUD(app)
         let beforeT = parseT(status)
-        slider.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
+        XCTAssertTrue(alive(slider), "进度条不可点击: \(status.label)")
+        slider.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.5)).tap()
         let seekDeadline = Date().addingTimeInterval(15)
-        var seekOK = false
+        var seeked = parseT(status)
         while Date() < seekDeadline {
-            let t = parseT(status)
-            if t > beforeT + 3 || t >= 10 { seekOK = true; break }
+            seeked = parseT(status)
+            if seeked >= 15 && seeked > beforeT + 1 { break }
             usleep(200_000)
         }
-        XCTAssertTrue(seekOK, "拖动进度条未生效: \(status.label)")
-        XCTAssertGreaterThan(parseT(status), max(beforeT, 5), "拖动进度条未生效: \(status.label)")
+        XCTAssertTrue(seeked >= 15 && seeked > beforeT + 1, "拖动进度条未生效 before=\(beforeT) after=\(seeked): \(status.label)")
         capture("Universal-RootMKV-AfterSeek")
 
         // 5. Rotate button works and returns without error.
