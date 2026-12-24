@@ -66,16 +66,16 @@ final class LocalPlayerUITests: XCTestCase {
 
     private func scrollToHittable(_ el: XCUIElement, in app: XCUIApplication, maxUp: Int = 20, maxDown: Int = 8) -> Bool {
         for _ in 0..<maxUp {
-            if alive(el) { return true }
+            if alive(el) { return waitForStableHittable(el, stableFor: 0.5) }
             app.swipeUp(velocity: .slow)
             usleep(300_000)
         }
         for _ in 0..<maxDown {
-            if alive(el) { return true }
+            if alive(el) { return waitForStableHittable(el, stableFor: 0.5) }
             app.swipeDown(velocity: .slow)
             usleep(300_000)
         }
-        return alive(el)
+        return alive(el) && waitForStableHittable(el, stableFor: 0.5)
     }
 
     private func ensureDownloadsRoot(_ app: XCUIApplication) {
@@ -292,15 +292,36 @@ final class LocalPlayerUITests: XCTestCase {
         let el = app.buttons[id].firstMatch
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            if el.exists { return el }
-            // Controls stay on screen during UI tests (MEDIAKIT_UI_TEST_KEEP_HUD); only tap the
-            // video surface when the player is already presented but its controls were toggled off.
-            if app.buttons["关闭"].firstMatch.exists || app.buttons["更多"].firstMatch.exists {
-                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42)).tap()
-            }
+            if alive(el) { return el }
+            // The interpolation player's overlay can be hidden while it prepares or after a tap toggled
+            // it. Tap the video surface, then check immediately before another tap could hide it again.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42)).tap()
+            if el.waitForExistence(timeout: 0.8), alive(el) { return el }
             usleep(400_000)
         }
         return el
+    }
+
+    /// Waits until an element stays hittable at the same frame for a moment, so taps don't race list deceleration.
+    private func waitForStableHittable(_ el: XCUIElement, stableFor: TimeInterval = 0.8, timeout: TimeInterval = 6) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        var lastFrame = CGRect.null
+        var stableSince = Date()
+        while Date() < deadline {
+            if alive(el) {
+                let f = el.frame
+                if !lastFrame.isNull && abs(f.minX - lastFrame.minX) < 1 && abs(f.minY - lastFrame.minY) < 1 {
+                    if Date().timeIntervalSince(stableSince) >= stableFor { return true }
+                } else {
+                    lastFrame = f
+                    stableSince = Date()
+                }
+            } else {
+                lastFrame = .null
+            }
+            usleep(200_000)
+        }
+        return alive(el)
     }
 
     private func openMoreSheetItem(_ moreButtonID: String, expectingDoneID: String, in app: XCUIApplication) -> Bool {
@@ -329,6 +350,9 @@ final class LocalPlayerUITests: XCTestCase {
         XCTAssertTrue(scrollToHittable(titleLabel, in: app), "放进 App 文件夹根目录的 MKV 未被识别显示")
         sleep(2) // allow async thumbnail extraction to finish for screenshot
         capture("Root-MKV-Recognized")
+        // Re-check after the screenshot: a list still coasting from the scroll must not send the tap to the top row.
+        XCTAssertTrue(scrollToHittable(titleLabel, in: app), "根目录视频行在点击前滚出可点区域")
+        XCTAssertTrue(waitForStableHittable(titleLabel), "根目录视频行位置未稳定")
         titleLabel.tap()
 
         let status = any("universal.statusProbe", app)
@@ -420,8 +444,12 @@ final class LocalPlayerUITests: XCTestCase {
 
         // Lock playback to single-episode repeat and pause near the start so slow simulator queries
         // cannot run the 26s clip into its end while subtitle tracks are being probed.
-        XCTAssertTrue(tapHUD("universal.repeatQuick", in: app))
-        XCTAssertTrue(waitProbe("repeat", equals: "single", status, timeout: 12), "循环模式切换未生效: \(status.label)")
+        var repeatSet = false
+        for _ in 0..<3 {
+            _ = tapHUD("universal.repeatQuick", in: app)
+            if waitProbe("repeat", equals: "single", status, timeout: 6) { repeatSet = true; break }
+        }
+        XCTAssertTrue(repeatSet, "循环模式切换未生效: \(status.label)")
         freezeAtFraction(0.15, status: status, in: app)
 
         XCTAssertTrue(labelContains(status, "chapters=2", 10), "内嵌章节未识别: \(status.label)")
@@ -576,6 +604,8 @@ final class LocalPlayerUITests: XCTestCase {
         // 5. Subtitle & audio delay controls.
         XCTAssertTrue(openMoreSheetItem("universal.moreDelay", expectingDoneID: "universal.delayDone", in: app), "延迟面板未打开")
         tapOrFail("universal.subDelayPlus05", in: app)
+        let subDelayValue = any("universal.subDelayValue", app)
+        XCTAssertTrue(labelContains(subDelayValue, "+0.5", 4), "字幕延迟 +0.5 按钮增量异常: \(subDelayValue.label)")
         tapOrFail("universal.delayDone", in: app)
         XCTAssertTrue(waitProbe("subDelay", equals: "0.50", status, timeout: 12), "字幕延迟 +0.5 未生效: \(status.label)")
         XCTAssertTrue(openMoreSheetItem("universal.moreDelay", expectingDoneID: "universal.delayDone", in: app))

@@ -140,6 +140,7 @@ struct SubtitleTracksSheetView: View {
                         Button("重置") { session.setSubtitleDelay(0) }
                         Button("+0.5s") { session.setSubtitleDelay(session.subtitleDelay + 0.5) }
                     }
+                    .buttonStyle(.borderless)
                 }
             }
             .navigationTitle("字幕")
@@ -499,6 +500,7 @@ struct DelaySheetView: View {
                         Button("+0.5") { session.setSubtitleDelay(session.subtitleDelay + 0.5) }.accessibilityIdentifier("universal.subDelayPlus05")
                     }
                     .font(.callout)
+                    .buttonStyle(.borderless)
                 } header: {
                     Text("字幕延迟（正值 = 字幕延后显示，负值 = 字幕提前显示）")
                 }
@@ -510,6 +512,7 @@ struct DelaySheetView: View {
                         Button("归零") { session.setAudioDelay(0) }.accessibilityIdentifier("universal.audDelayReset")
                         Button("+0.1") { session.setAudioDelay(session.audioDelay + 0.1) }.accessibilityIdentifier("universal.audDelayPlus01")
                     }
+                    .buttonStyle(.borderless)
                 } header: {
                     Text("音轨延迟（正值 = 声音延后，用于蓝牙耳机延迟补偿）")
                 }

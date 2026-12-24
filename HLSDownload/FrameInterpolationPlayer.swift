@@ -919,6 +919,9 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
         super.viewDidAppear(animated)
         playerScene = view.window?.windowScene
         applyInitialOrientationIfNeeded()
+        // Surface the controls as soon as the player is on screen: preparing the model can take a
+        // moment, and the viewer still needs a working close / more button during that time.
+        if !isLocked { showControls() }
     }
 
     override func viewDidLayoutSubviews() {

@@ -509,7 +509,15 @@ public final class LocalPlaybackSession: ObservableObject {
         if e.duration > 0, abs(e.duration - duration) > 0.0005 { duration = e.duration }
         if !isScrubbing {
             let t = max(0, e.currentTime)
-            if abs(t - currentTime) > 0.0005 { currentTime = t }
+            if abs(t - currentTime) > 0.0005 {
+                // While playing, publish the playhead at 4 Hz: every @Published tick invalidates
+                // the whole SwiftUI player screen, and 10 Hz starved the simulator UI and taps.
+                let now = Date().timeIntervalSinceReferenceDate
+                if phase != .playing || now - lastTimePublish >= 0.25 {
+                    currentTime = t
+                    lastTimePublish = now
+                }
+            }
         }
         switch e.state {
         case .idle:
@@ -578,6 +586,7 @@ public final class LocalPlaybackSession: ObservableObject {
     }
 
     private var tickCounter = 0
+    private var lastTimePublish: TimeInterval = 0
 
     private func syncTracksAndChapters(from e: AetherEngine) {
         let newAudio = e.audioTracks.map(Self.makeTrack)
@@ -727,6 +736,7 @@ public final class LocalPlaybackSession: ObservableObject {
         hasHandledEnd = false
         await e.seek(to: target, exact: exact)
         currentTime = target
+        lastTimePublish = Date().timeIntervalSinceReferenceDate
         refreshOverlayNow(from: e)
         if resumeIfPaused && !isPlaying { e.play() }
         pokeControls()
@@ -1226,8 +1236,10 @@ public final class LocalPlaybackSession: ObservableObject {
     }
 
     private func refreshPlaylistFlags() {
-        hasNextItem = playlist.count > 1 && (currentIndex + 1 < playlist.count || repeatMode == .list)
-        hasPreviousItem = playlist.count > 1 && (currentIndex > 0 || repeatMode == .list)
+        let next = playlist.count > 1 && (currentIndex + 1 < playlist.count || repeatMode == .list)
+        let prev = playlist.count > 1 && (currentIndex > 0 || repeatMode == .list)
+        if hasNextItem != next { hasNextItem = next }
+        if hasPreviousItem != prev { hasPreviousItem = prev }
     }
 
     // MARK: - Scrubbing and preview
