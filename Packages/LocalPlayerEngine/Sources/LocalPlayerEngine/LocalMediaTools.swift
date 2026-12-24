@@ -124,7 +124,8 @@ public final class LocalThumbnailProvider {
             await self.gate.wait()
             defer { Task { await self.gate.signal() } }
             let extractor = FrameExtractor(url: url)
-            let cg = await extractor.thumbnail(at: 1.5, maxWidth: maxWidth) ?? await extractor.preview(at: 0.5, maxWidth: maxWidth)
+            var cg = await extractor.thumbnail(at: 1.5, maxWidth: maxWidth)
+            if cg == nil { cg = await extractor.preview(at: 0.5, maxWidth: maxWidth) }
             await extractor.shutdown()
             guard let cg else { return nil }
             let image = UIImage(cgImage: cg)

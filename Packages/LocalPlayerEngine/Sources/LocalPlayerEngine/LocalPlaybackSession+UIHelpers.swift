@@ -10,7 +10,7 @@ extension LocalPlaybackSession {
     public static var supportsPiP: Bool { PictureInPictureSession.isSupported }
 
     public func transitionSheet(to next: PlayerSheet) {
-        presentedSheet = nil
+        openSheet(nil)
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: 280_000_000)
             guard !Task.isCancelled else { return }
@@ -76,10 +76,10 @@ extension LocalPlaybackSession {
             String(format: "t=%.2f", currentTime),
             String(format: "dur=%.1f", duration),
             "size=\(videoSizeText)",
-            "sub=\(activeSubtitleTrackID.map(String.init) ?? -1)",
-            "sub2=\(activeSecondarySubtitleTrackID.map(String.init) ?? -1)",
+            "sub=\(activeSubtitleTrackID.map(String.init) ?? "-1")",
+            "sub2=\(activeSecondarySubtitleTrackID.map(String.init) ?? "-1")",
             "sub2Ext=\(secondaryExternalName ?? "")",
-            "audio=\(activeAudioTrackID.map(String.init) ?? -1)",
+            "audio=\(activeAudioTrackID.map(String.init) ?? "-1")",
             "trackCountA=\(audioTracks.count)",
             "trackCountS=\(subtitleTracks.count)",
             String(format: "rate=%.2f", rate),

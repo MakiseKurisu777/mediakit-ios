@@ -11,7 +11,7 @@ struct LocalPlayerScreen: View {
     var body: some View {
         GeometryReader { geo in
             let isLandscape = geo.size.width > geo.size.height
-            let horizontalInset = max(12, max(geo.safeAreaInsets.left, geo.safeAreaInsets.right))
+            let horizontalInset = max(12, max(geo.safeAreaInsets.leading, geo.safeAreaInsets.trailing))
 
             ZStack {
                 Color.black.ignoresSafeArea()
@@ -420,7 +420,7 @@ struct LocalPlayerScreen: View {
                 }
                 .accessibilityIdentifier("universal.unlock")
                 .accessibilityLabel("解锁屏幕")
-                .padding(.trailing, 28 + geo.safeAreaInsets.right)
+                .padding(.trailing, 28 + geo.safeAreaInsets.trailing)
                 .padding(.bottom, 32 + geo.safeAreaInsets.bottom)
             }
         }

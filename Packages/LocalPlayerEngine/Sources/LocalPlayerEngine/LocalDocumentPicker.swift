@@ -9,7 +9,6 @@ struct LocalDocumentPicker: UIViewControllerRepresentable {
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType.data], asCopy: true)
         picker.allowsMultipleSelection = true
         picker.delegate = context.coordinator
-        picker.accessibilityIdentifier = "universal.documentPicker"
         return picker
     }
 

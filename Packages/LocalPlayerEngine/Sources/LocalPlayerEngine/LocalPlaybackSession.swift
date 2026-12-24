@@ -1016,7 +1016,7 @@ public final class LocalPlaybackSession: ObservableObject {
     }
 
     public func addBookmark(note: String? = nil) {
-        let text = note?.isEmpty == false ? note! : formatClock(currentTime)
+        let text = note?.isEmpty == false ? note! : Self.formatClock(currentTime)
         _ = bookmarkStore.add(filePath: currentURL.standardizedFileURL.path, time: currentTime, note: text)
         refreshBookmarks()
         toast("已添加书签 \(text)")
@@ -1039,7 +1039,7 @@ public final class LocalPlaybackSession: ObservableObject {
     public func markABPoint() {
         if abStart == nil {
             abStart = currentTime
-            toast(String(format: "已标记 A 点 %@", formatClock(currentTime)))
+            toast(String(format: "已标记 A 点 %@", Self.formatClock(currentTime)))
         } else if abEnd == nil {
             if currentTime > (abStart ?? 0) + 0.5 {
                 abEnd = currentTime
