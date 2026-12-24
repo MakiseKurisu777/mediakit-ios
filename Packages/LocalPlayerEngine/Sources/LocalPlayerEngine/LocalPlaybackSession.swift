@@ -517,6 +517,9 @@ public final class LocalPlaybackSession: ObservableObject {
         case .seeking:
             if phase != .loading { phase = .seeking }
         case .ended:
+            // A reload/replay is in flight (e.g. repeat-single restart); the old session stays
+            // `.ended` until e.load() swaps it, so don't re-enter end handling.
+            if phase == .loading { break }
             phase = .ended
             isPlaying = false
             if !hasHandledEnd {
@@ -661,10 +664,9 @@ public final class LocalPlaybackSession: ObservableObject {
         guard let e = engine else { return }
         hasHandledEnd = false
         if phase == .ended || e.state == .ended {
-            Task {
-                await e.seek(to: 0, exact: true)
-                e.play()
-            }
+            // AetherEngine treats `.ended` as terminal: seek/play are ignored on a parked session,
+            // so replay must reload the current item from the start.
+            Task { await self.loadCurrentItem(startPosition: 0, autoplay: true, keepAudio: true) }
         } else if isPlaying {
             e.pause()
             saveProgressNow()
@@ -691,6 +693,11 @@ public final class LocalPlaybackSession: ObservableObject {
         guard let e = engine else { return }
         let upper = duration > 0.2 ? duration - 0.05 : max(seconds, 0)
         let target = max(0, min(seconds, upper))
+        if phase == .ended || e.state == .ended {
+            // Engine ignores seeks on an ended session; reload the item at the requested position.
+            await loadCurrentItem(startPosition: target, autoplay: resumeIfPaused, keepAudio: true)
+            return
+        }
         hasHandledEnd = false
         await e.seek(to: target, exact: exact)
         currentTime = target
@@ -1125,22 +1132,15 @@ public final class LocalPlaybackSession: ObservableObject {
         }
         switch repeatMode {
         case .single:
-            Task {
-                guard let e = engine else { return }
-                await e.seek(to: 0, exact: true)
-                e.play()
-            }
+            // Reload instead of seek(0)+play: AetherEngine keeps `.ended` terminal and ignores both.
+            Task { await loadCurrentItem(startPosition: 0, autoplay: true, keepAudio: true) }
         case .list:
             if autoPlayNext, !playlist.isEmpty {
                 playNextInternal(wrap: true)
             }
         case .shuffle:
             guard playlist.count > 1 else {
-                Task {
-                    guard let e = engine else { return }
-                    await e.seek(to: 0, exact: true)
-                    e.play()
-                }
+                Task { await loadCurrentItem(startPosition: 0, autoplay: true, keepAudio: true) }
                 return
             }
             var next = Int.random(in: 0..<playlist.count)

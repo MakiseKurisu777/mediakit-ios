@@ -1934,6 +1934,7 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
 
     private func scheduleControlsHide() {
         guard !isLocked, !isStatusPanelVisible, !sliderDragging, !isPanSeeking, !isLongPressing, isPlaying else { return }
+        if ProcessInfo.processInfo.environment["MEDIAKIT_UI_TEST_KEEP_HUD"] == "1" { return }
         controlsTimer?.invalidate()
         let timer = Timer(timeInterval: 3.0, repeats: false) { [weak self] _ in
             Task { @MainActor [weak self] in self?.hideControlsIfAllowed() }

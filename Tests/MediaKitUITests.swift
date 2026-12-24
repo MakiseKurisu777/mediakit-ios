@@ -23,7 +23,7 @@ final class MediaKitUITests: XCTestCase {
                 app.navigationBars["备份与恢复"].buttons.firstMatch.tap()
             }
             app.buttons["settings.done"].firstMatch.tap()
-            XCTAssertTrue(tool(title, id: id, in: app).isSelected)
+            assertTabSelected(tool(title, id: id, in: app), title: title, in: app)
         }
     }
 
@@ -68,14 +68,19 @@ final class MediaKitUITests: XCTestCase {
 
     func testEmptyLinkActionsFocusInput() {
         let app = XCUIApplication()
-        app.launch()
         for (title, id, action) in [("提取", "extract", "解析"), ("GitHub", "github", "打开仓库")] {
-            tool(title, id: id, in: app).tap()
+            // Relaunch per tool: dismissing the keyboard on iOS 26 can minimize the tab bar, leaving
+            // the next tab switch hitting a stale frame. A fresh launch keeps every iteration deterministic.
+            app.terminate()
+            app.launch()
+            let tab = tool(title, id: id, in: app)
+            XCTAssertTrue(tab.waitForExistence(timeout: 12), "找不到标签 \(title)")
+            tab.tap()
             XCTAssertFalse(app.buttons["查看示例"].firstMatch.exists)
             let submit = app.buttons[action].firstMatch
-            XCTAssertTrue(submit.waitForExistence(timeout: 5) && submit.isEnabled)
+            XCTAssertTrue(submit.waitForExistence(timeout: 8) && submit.isEnabled, "缺少可用按钮 \(action)")
             submit.tap()
-            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 6), "空链接点击 \(action) 未聚焦输入框")
             app.swipeDown()
         }
     }
@@ -90,7 +95,7 @@ final class MediaKitUITests: XCTestCase {
         let extract = tool("提取", id: "extract", in: app)
         let upscale = tool("超分", id: "upscale", in: app)
         XCTAssertTrue(downloads.waitForExistence(timeout: 12))
-        XCTAssertTrue(downloads.isSelected)
+        assertTabSelected(downloads, title: "下载", in: app)
         capture("Downloads", app)
 
         if UIDevice.current.userInterfaceIdiom == .phone {
@@ -102,7 +107,7 @@ final class MediaKitUITests: XCTestCase {
             if #available(iOS 26.0, *) {
                 downloads.press(forDuration: 0.55, thenDragTo: extract,
                                 withVelocity: .slow, thenHoldForDuration: 0.45)
-                XCTAssertTrue(extract.isSelected)
+                assertTabSelected(extract, title: "提取", in: app)
                 XCTAssertTrue(app.navigationBars["提取"].exists)
                 capture("DraggedTab", app)
                 downloads.tap()
@@ -110,13 +115,13 @@ final class MediaKitUITests: XCTestCase {
         }
 
         extract.tap()
-        XCTAssertTrue(extract.isSelected)
+        assertTabSelected(extract, title: "提取", in: app)
         XCTAssertTrue(app.navigationBars["提取"].exists)
         upscale.tap()
-        XCTAssertTrue(upscale.isSelected)
+        assertTabSelected(upscale, title: "超分", in: app)
         XCTAssertTrue(app.navigationBars["超分"].exists)
         downloads.tap()
-        XCTAssertTrue(downloads.isSelected)
+        assertTabSelected(downloads, title: "下载", in: app)
 
         let search = app.textFields["downloads.search"]
         XCTAssertTrue(search.exists && search.isHittable, "Search must be visible at the top of Downloads")
@@ -163,8 +168,12 @@ final class MediaKitUITests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 4))
         app.buttons["取消"].firstMatch.tap()
         close.tap()
-        XCTAssertTrue(app.navigationBars["Clips"].waitForExistence(timeout: 4))
-        app.navigationBars["Clips"].buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Clips"].waitForExistence(timeout: 5))
+        for _ in 0..<3 where !app.navigationBars["下载"].exists {
+            let back = app.navigationBars["Clips"].buttons.firstMatch
+            if back.exists { back.tap() }
+            _ = app.navigationBars["下载"].waitForExistence(timeout: 3)
+        }
         XCTAssertTrue(app.navigationBars["下载"].waitForExistence(timeout: 4))
 
         app.buttons["downloads.select"].firstMatch.tap()
@@ -244,6 +253,15 @@ final class MediaKitUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["浏览器下载"].waitForExistence(timeout: 6))
         XCTAssertTrue(app.staticTexts["已保存到视频库"].waitForExistence(timeout: 45))
         capture("BrowserDownload", app)
+    }
+
+    private func assertTabSelected(_ el: XCUIElement, title: String, in app: XCUIApplication,
+                                   file: StaticString = #filePath, line: UInt = #line) {
+        if el.isSelected { return }
+        // iOS 26 / iPadOS 18 floating tab bars do not always expose the selected trait to XCUITest;
+        // fall back to asserting that the tab's page is actually on screen.
+        if app.navigationBars[title].waitForExistence(timeout: 3) { return }
+        XCTFail("标签 \(title) 未被选中", file: file, line: line)
     }
 
     private func tool(_ title: String, id: String, in app: XCUIApplication) -> XCUIElement {
