@@ -8,14 +8,18 @@ let package = Package(
         .library(name: "LocalPlayerEngine", type: .dynamic, targets: ["LocalPlayerEngine"])
     ],
     dependencies: [
-        .package(url: "https://github.com/superuser404notfound/AetherEngine", exact: "7.86.0")
+        .package(
+            url: "https://github.com/MakiseKurisu777/AetherEngine-mediaKit",
+            revision: "d8c6be124cd0be46dee2b0f3e810b291d52e530d"
+        )
     ],
     targets: [
         .target(
             name: "LocalPlayerEngine",
             dependencies: [
-                .product(name: "AetherEngine", package: "AetherEngine")
+                .product(name: "AetherEngine", package: "AetherEngine-mediaKit")
             ]
         )
-    ]
+    ],
+    swiftLanguageModes: [.v5]
 )

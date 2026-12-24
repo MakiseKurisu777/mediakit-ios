@@ -10,7 +10,7 @@ fi
 xcodebuild -project MediaKit.xcodeproj -scheme MediaKit -configuration Release \
     -clonedSourcePackagesDirPath "$build/SourcePackages" -skipPackagePluginValidation \
     -destination 'generic/platform=iOS' ARCHS=arm64 ONLY_ACTIVE_ARCH=NO SYMROOT="$build/Products" OBJROOT="$build/Objects" \
-    CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+    CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build 2>&1 | tee "$build/xcodebuild-release.log"
 app="$build/Products/Release-iphoneos/MediaKit.app"
 test -x "$app/MediaKit"
 test "$(lipo -archs "$app/MediaKit")" = arm64
