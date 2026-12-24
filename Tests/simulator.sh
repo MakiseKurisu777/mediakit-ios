@@ -85,6 +85,19 @@ print(next((item for item in types if item["name"] == preferred), types[-1])["id
     cp "$sample" "$movies/Interview B.mp4"
     cp "$sample" "$movies/Interview A.mp4"
 
+    fix="Tests/Fixtures"
+    anime_dir="$container/Documents/番剧"
+    deep_dir="$anime_dir/第二季"
+    mkdir -p "$anime_dir" "$deep_dir"
+    cp "$fix/root-mkv.mkv" "$container/Documents/根目录视频.mkv"
+    cp "$fix/ep01.mkv" "$anime_dir/anime-ep01.mkv"
+    cp "$fix/ep01.zh-CN.ass" "$anime_dir/anime-ep01.zh-CN.ass"
+    cp "$fix/ep01.ja.ass" "$anime_dir/anime-ep01.ja.ass"
+    cp "$fix/ep02.mkv" "$anime_dir/anime-ep02.mkv"
+    cp "$fix/ep02.zh-CN.srt" "$anime_dir/anime-ep02.zh-CN.srt"
+    cp "$fix/ep03.mkv" "$deep_dir/特别篇03.mkv"
+    touch -t 202401010000 "$container/Documents/根目录视频.mkv" "$anime_dir"/anime-ep01.* "$anime_dir"/anime-ep02.* "$deep_dir/特别篇03.mkv"
+
     result="$root/Build/$family.xcresult"
     if [[ "$family" = iPhone && "${CAPTURE_TAB_GESTURE:-false}" = true ]]; then
         xcrun simctl io "$device" recordVideo --codec=h264 --force "$root/Build/iPhone-tab-check.mov" &

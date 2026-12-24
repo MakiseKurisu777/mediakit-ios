@@ -140,6 +140,7 @@ private final class MoviePresenterController: UIViewController, AVPlayerViewCont
     private var activeID: UUID?
     private var playback: UIViewController?
     private var pendingPresentationRetries = 0
+    private var isSwitchingEngines = false
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
@@ -148,6 +149,7 @@ private final class MoviePresenterController: UIViewController, AVPlayerViewCont
     }
 
     func presentIfNeeded() {
+        guard !isSwitchingEngines else { return }
         guard let request = desired, activeID == nil, let scene = viewIfLoaded?.window?.windowScene else { return }
         var host: UIViewController = self
         while let parent = host.parent { host = parent }
@@ -279,25 +281,29 @@ private final class MoviePresenterController: UIViewController, AVPlayerViewCont
 
     private func switchToUniversal(request: MoviePlaybackRequest, host: UIViewController, scene: UIWindowScene, startTime: Double) {
         guard let controller = playback else { return }
+        isSwitchingEngines = true
         controller.dismiss(animated: false) { [weak self, weak host] in
-            guard let self, let host else { return }
+            guard let self, let host else { self?.isSwitchingEngines = false; return }
             self.playback = nil
             self.activeID = request.id
             var next = request
             next.forceUniversal = true
             self.presentUniversal(next, host: host, scene: scene, startTime: startTime > 0 ? startTime : nil)
+            self.isSwitchingEngines = false
         }
     }
 
     private func switchToInterpolation(request: MoviePlaybackRequest, host: UIViewController, scene: UIWindowScene, startTime: Double) {
         guard let controller = playback else { return }
+        isSwitchingEngines = true
         controller.dismiss(animated: false) { [weak self, weak host] in
-            guard let self, let host else { return }
+            guard let self, let host else { self?.isSwitchingEngines = false; return }
             self.playback = nil
             self.activeID = request.id
             var next = request
             next.forceUniversal = false
             self.presentInterpolation(next, host: host, scene: scene, startTime: startTime > 0 ? startTime : nil)
+            self.isSwitchingEngines = false
         }
     }
 
@@ -308,11 +314,13 @@ private final class MoviePresenterController: UIViewController, AVPlayerViewCont
         startTime: CMTime
     ) {
         guard let controller = playback else { return }
+        isSwitchingEngines = true
         controller.dismiss(animated: false) { [weak self, weak host] in
-            guard let self, let host else { return }
+            guard let self, let host else { self?.isSwitchingEngines = false; return }
             self.playback = nil
             self.activeID = request.id
             self.presentSystem(request, host: host, scene: scene, startTime: startTime)
+            self.isSwitchingEngines = false
         }
     }
 
@@ -358,6 +366,7 @@ private final class MoviePresenterController: UIViewController, AVPlayerViewCont
     }
 
     private func finishIfDismissed() {
+        guard !isSwitchingEngines else { return }
         guard let playback,
               playback.presentingViewController == nil || playback.isBeingDismissed else { return }
         finish()
