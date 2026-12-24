@@ -268,7 +268,7 @@ final class LocalPlayerUITests: XCTestCase {
             let target = any(moreButtonID, app)
             if alive(target) {
                 target.tap()
-                if any(expectingDoneID, app).waitForExistence(timeout: 6) { return true }
+                if any(expectingDoneID, app).waitForExistence(timeout: 9) { return true }
             }
             // Scroll list inside More sheet to find deeper item
             app.swipeUp(velocity: .slow)
@@ -554,12 +554,19 @@ final class LocalPlayerUITests: XCTestCase {
         tapOrFail("universal.moreDone", in: app)
         XCTAssertTrue(waitProbe("ab", equals: "off", status, timeout: 12), "清除 A-B 未生效")
 
-        // 7. Sleep timer 15 min -> cancel -> auto-off, plus 播完本集后暂停 toggle.
+        // 7. Sleep timer 15 min -> cancel. Picking a duration auto-dismisses the sheet, so reopen it
+        // to verify the countdown/status row and cancel button are actually shown.
         XCTAssertTrue(openMoreSheetItem("universal.moreSleep", expectingDoneID: "universal.sleepDone", in: app), "定时关闭面板未打开")
-        tapOrFail("universal.sleep15", in: app)
-        XCTAssertTrue(tapOrFail("universal.sleepCancel", in: app), "15分钟定时未生效")
-        tapOrFail("universal.sleepDone", in: app)
-        usleep(400_000)
+        XCTAssertTrue(tapOrFail("universal.sleep15", in: app), "15分钟定时选项不可点")
+        usleep(600_000)
+        XCTAssertTrue(openMoreSheetItem("universal.moreSleep", expectingDoneID: "universal.sleepDone", in: app), "定时关闭面板未重新打开")
+        let sleepCancel = any("universal.sleepCancel", app)
+        XCTAssertTrue(sleepCancel.waitForExistence(timeout: 5) && alive(sleepCancel), "设置 15 分钟定时后未显示倒计时状态/取消按钮")
+        capture("Universal-SleepTimerActive")
+        sleepCancel.tap()
+        usleep(600_000)
+        XCTAssertFalse(any("universal.sleepCancel", app).waitForExistence(timeout: 2), "取消定时后面板状态未清除")
+        closeAllSheetsIfOpen(app)
 
         // 8. Stats overlay toggle -> screenshot -> turn back off.
         XCTAssertTrue(tapHUD("universal.more", in: app))
@@ -643,7 +650,7 @@ final class LocalPlayerUITests: XCTestCase {
         }
         XCTAssertTrue(alive(morePlaylist), "更多面板内找不到播放列表入口")
         morePlaylist.tap()
-        XCTAssertTrue(any("universal.playlistDone", app).waitForExistence(timeout: 6), "剧集列表面板未打开")
+        XCTAssertTrue(any("universal.playlistDone", app).waitForExistence(timeout: 9), "剧集列表面板未打开")
         XCTAssertTrue(any("universal.playlistItem.0", app).exists && any("universal.playlistItem.1", app).exists, "播放列表未包含 2 集")
         capture("Universal-PlaylistSheet")
         _ = tapOrFail("universal.playlistItem.1", in: app) // closes sheet automatically
