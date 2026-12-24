@@ -730,6 +730,7 @@ final class FrameInterpolator: FrameInterpolationEngineProtocol {
         guard status == kCVReturnSuccess, let pixelBuffer else { throw Fault.failedToCreatePixelBuffer }
         return pixelBuffer
     }
+#endif
 }
 
 private extension CMSampleBuffer {
@@ -764,7 +765,6 @@ private extension CMSampleBuffer {
         }
         return sampleBuffer
     }
-#endif
 }
 
 private struct FrameInterpolationPlan {
