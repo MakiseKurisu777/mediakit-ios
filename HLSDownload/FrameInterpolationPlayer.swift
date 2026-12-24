@@ -931,8 +931,13 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
         guard let target = pendingStartTime, let item = player.currentItem, item.status == .readyToPlay else { return }
         pendingStartTime = nil
         let tolerance = CMTime(seconds: 0.5, preferredTimescale: 600)
-        player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance)
-        updateTimeUI(player.currentTime())
+        player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.syncTimebaseTime()
+                self.updateTimeUI(self.player.currentTime())
+            }
+        }
     }
 
     private func setupDisplayLayer() {

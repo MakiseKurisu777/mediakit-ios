@@ -31,7 +31,10 @@ struct LocalFilePicker: UIViewControllerRepresentable {
 }
 
 enum LocalMediaImporter {
-    static var documentsURL: URL { DownloadLibrary.documentsRootURL() }
+    static var documentsURL: URL {
+        (try? FileManager.default.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true))
+            ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+    }
 
     static func registerDefaults() {
         UserDefaults.standard.register(defaults: [
