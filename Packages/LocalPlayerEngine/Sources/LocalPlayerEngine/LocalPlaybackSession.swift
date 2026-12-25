@@ -1167,6 +1167,11 @@ public final class LocalPlaybackSession: ObservableObject {
             toast("已播完本集并暂停")
             return
         }
+        if ProcessInfo.processInfo.environment["MEDIAKIT_UI_TEST_HOLD_ITEM"] == "1" {
+            // UI 自动化在慢速模拟器上单次查询可能耗时数十秒；冻结在当前条目循环，避免列表自动切集干扰断言。
+            Task { await loadCurrentItem(startPosition: 0, autoplay: true, keepAudio: true) }
+            return
+        }
         switch repeatMode {
         case .single:
             // Reload instead of seek(0)+play: AetherEngine keeps `.ended` terminal and ignores both.

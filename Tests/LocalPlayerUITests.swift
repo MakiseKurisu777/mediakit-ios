@@ -15,6 +15,7 @@ final class LocalPlayerUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
         app.launchEnvironment["MEDIAKIT_UI_TEST_KEEP_HUD"] = "1"
+        app.launchEnvironment["MEDIAKIT_UI_TEST_HOLD_ITEM"] = "1"
         app.launch()
         XCTAssertTrue(app.navigationBars["下载"].waitForExistence(timeout: 15), "未进入下载首页")
         return app
@@ -57,6 +58,19 @@ final class LocalPlayerUITests: XCTestCase {
             usleep(200_000)
         }
         return status.exists && probeValue(key, in: status.label) == expected
+    }
+
+    /// SwiftUI List 的 Switch 元素中心可能落在标题/空白区域，点右侧滑块并用 value 校验，失败则重试。
+    private func setSwitch(_ toggle: XCUIElement, on: Bool, in app: XCUIApplication) -> Bool {
+        let want = on ? "1" : "0"
+        for attempt in 0..<3 {
+            if (toggle.value as? String) == want { return true }
+            if !toggle.exists { return false }
+            let dx: CGFloat = attempt == 0 ? 0.92 : (attempt == 1 ? 0.82 : 0.5)
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: dx, dy: 0.5)).tap()
+            usleep(700_000)
+        }
+        return (toggle.value as? String) == want
     }
 
     private func parseT(_ status: XCUIElement) -> Double {
@@ -642,9 +656,9 @@ final class LocalPlayerUITests: XCTestCase {
         // 8. Stats overlay toggle -> screenshot -> turn back off.
         XCTAssertTrue(tapHUD("universal.more", in: app))
         XCTAssertTrue(any("universal.moreDone", app).waitForExistence(timeout: 6))
-        let statsToggle = any("universal.statsToggle", app)
+        let statsToggle = app.switches["universal.statsToggle"].firstMatch
         XCTAssertTrue(statsToggle.waitForExistence(timeout: 4))
-        statsToggle.tap()
+        XCTAssertTrue(setSwitch(statsToggle, on: true, in: app), "统计浮层开关点击后未打开")
         any("universal.moreDone", app).tap()
         XCTAssertTrue(waitProbe("stats", equals: "1", status, timeout: 12), "统计浮层开启未生效")
         sleep(1)
@@ -652,7 +666,9 @@ final class LocalPlayerUITests: XCTestCase {
 
         XCTAssertTrue(tapHUD("universal.more", in: app))
         XCTAssertTrue(any("universal.moreDone", app).waitForExistence(timeout: 6))
-        _ = tapOrFail("universal.statsToggle", in: app)
+        let statsToggleOff = app.switches["universal.statsToggle"].firstMatch
+        XCTAssertTrue(statsToggleOff.waitForExistence(timeout: 4))
+        XCTAssertTrue(setSwitch(statsToggleOff, on: false, in: app), "统计浮层开关点击后未关闭")
         _ = tapOrFail("universal.moreDone", in: app)
         XCTAssertTrue(waitProbe("stats", equals: "0", status, timeout: 12), "统计浮层关闭未生效")
 
