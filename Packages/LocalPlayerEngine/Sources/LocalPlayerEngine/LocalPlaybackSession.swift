@@ -36,6 +36,7 @@ public final class LocalPlaybackSession: ObservableObject {
     @Published public private(set) var activeSubtitleTrackID: Int?
     @Published public private(set) var activeSecondarySubtitleTrackID: Int?
     @Published public private(set) var secondaryExternalName: String?
+    @Published public private(set) var secondaryExternalURL: URL?
     @Published public private(set) var externalSubtitles: [LocalExternalSubtitle] = []
     @Published public private(set) var chapters: [LocalChapter] = []
 
@@ -100,6 +101,8 @@ public final class LocalPlaybackSession: ObservableObject {
     private var explicitOffSubtitleByItem: Set<String> = []
     private var isABSeeking = false
     private var isStarted = false
+    private var handoff: LocalPlayerHandoffState?
+    private var didShowLaunchNotice = false
     private var resumeAfterBackground = false
     private var previewRequestSerial = 0
     private var frameExtractor: FrameExtractor?
@@ -152,6 +155,17 @@ public final class LocalPlaybackSession: ObservableObject {
     public func start() {
         guard !isStarted, let e = engine else { return }
         isStarted = true
+        if let h = config.initialHandoff {
+            handoff = h
+            rate = min(2.0, max(0.25, h.rate.isFinite ? h.rate : 1.0))
+            volume = min(1.0, max(0.0, h.volume.isFinite ? h.volume : 1.0))
+            isMuted = h.isMuted
+            aspect = h.aspectMode
+            zoomScale = h.zoomScale > 0.2 ? min(4, h.zoomScale) : 1
+            zoomOffset = h.zoomOffset
+            subtitleDelay = h.subtitleDelay.isFinite ? h.subtitleDelay : 0
+            if h.subtitleFontScale > 0.2 && h.subtitleFontScale < 3 { subtitleFontScale = h.subtitleFontScale }
+        }
         let pip = PictureInPictureSession(engine: e)
         pip.canStartAutomaticallyFromInline = false
         pip.onRestoreUserInterface = { completion in completion(true) }
@@ -173,7 +187,8 @@ public final class LocalPlaybackSession: ObservableObject {
         self.timer = timer
 
         startObservingLifecycle()
-        Task { await loadCurrentItem(startPosition: config.forceRestart ? 0 : config.initialStartPosition, autoplay: true) }
+        let startPos = config.forceRestart ? 0 : (config.initialStartPosition ?? handoff?.time)
+        Task { await loadCurrentItem(startPosition: startPos, autoplay: true) }
     }
 
     private func startObservingLifecycle() {
@@ -299,10 +314,16 @@ public final class LocalPlaybackSession: ObservableObject {
         let previousAudioID = activeAudioTrackID
         let saved = callbacks.loadSavedProgress?(itemURL)
         let start = Self.resumeStartPosition(saved: saved, override: startPosition, resumeEnabled: config.resumePlayback, forceRestart: config.forceRestart)
+        let activeHandoff: LocalPlayerHandoffState? = {
+            guard let h = handoff,
+                  itemURL.standardizedFileURL.path == config.url.standardizedFileURL.path else { return nil }
+            return h
+        }()
 
         externalSubtitles = rebuildExternalSubtitles(for: itemURL)
         var extList = externalSubtitles
         let preDesiredPath = specificExternalURL.map { $0.standardizedFileURL.path }
+            ?? activeHandoff?.externalSubtitleURL?.standardizedFileURL.path
             ?? saved?.externalSubtitleURL.map { $0.standardizedFileURL.path }
         if let dp = preDesiredPath,
            !extList.contains(where: { $0.url.standardizedFileURL.path == dp }),
@@ -318,10 +339,14 @@ public final class LocalPlaybackSession: ObservableObject {
         var chosenExternalIndex: Int? = nil
 
         let desiredExternalPath = specificExternalURL.map { $0.standardizedFileURL.path }
+            ?? (activeHandoff?.externalSubtitleURL?.standardizedFileURL.path)
             ?? (saved?.externalSubtitleURL.map { $0.standardizedFileURL.path })
             ?? (selectedExternalPathsByItem[itemKey])
+        let handoffWantsOff = activeHandoff?.subtitleIsOff == true
+        let handoffEmbedded = activeHandoff?.embeddedSubtitleLanguage != nil
+            || activeHandoff?.embeddedSubtitleName != nil
 
-        if explicitOffSubtitleByItem.contains(itemKey) || (saved?.subtitleTrackID == -1 && desiredExternalPath == nil && specificExternalURL == nil) {
+        if desiredExternalPath == nil && (explicitOffSubtitleByItem.contains(itemKey) || handoffWantsOff || (saved?.subtitleTrackID == -1 && specificExternalURL == nil)) {
             postLoadClear = true
             preferredSubtitleLangs = []
         } else if let desiredPath = desiredExternalPath,
@@ -330,6 +355,9 @@ public final class LocalPlaybackSession: ObservableObject {
             initialSubtitleID = targetID
             postLoadSelect = targetID
             chosenExternalIndex = idx
+            preferredSubtitleLangs = []
+        } else if activeHandoff != nil && (handoffWantsOff || handoffEmbedded) {
+            // Explicit handoff state wins over "prefer external" auto rules; embedded track is resolved after load.
             preferredSubtitleLangs = []
         } else if let savedSub = saved?.subtitleTrackID, savedSub >= 0, savedSub < externalBase, specificExternalURL == nil, selectedExternalPathsByItem[itemKey] == nil {
             initialSubtitleID = savedSub
@@ -414,6 +442,12 @@ public final class LocalPlaybackSession: ObservableObject {
                     e.selectSubtitleTrack(index: target)
                 }
                 activeSubtitleTrackID = e.activeSubtitleTrackIndex ?? target
+            } else if let h = activeHandoff, !handoffWantsOff, desiredExternalPath == nil,
+                      let matched = Self.matchTrack(in: e.subtitleTracks.filter { !$0.isExternal },
+                                                    name: h.embeddedSubtitleName,
+                                                    language: h.embeddedSubtitleLanguage) {
+                if e.activeSubtitleTrackIndex != matched.id { e.selectSubtitleTrack(index: matched.id) }
+                activeSubtitleTrackID = matched.id
             } else {
                 // Choose a sensible embedded subtitle when no explicit selection was provided.
                 if let best = bestEmbeddedSubtitleID(from: e.subtitleTracks, preferredLanguage: config.preferredSubtitleLanguage) {
@@ -422,6 +456,27 @@ public final class LocalPlaybackSession: ObservableObject {
                 } else {
                     activeSubtitleTrackID = e.activeSubtitleTrackIndex
                 }
+            }
+
+            if let h = activeHandoff,
+               let matched = Self.matchTrack(in: e.audioTracks, name: h.audioTrackName, language: h.audioTrackLanguage),
+               e.activeAudioTrackIndex != matched.id {
+                e.selectAudioTrack(index: matched.id)
+                activeAudioTrackID = matched.id
+            }
+            if let savedAudio = saved?.audioTrackID, activeHandoff == nil,
+               e.audioTracks.contains(where: { $0.id == savedAudio }), e.activeAudioTrackIndex != savedAudio {
+                e.selectAudioTrack(index: savedAudio)
+                activeAudioTrackID = savedAudio
+            }
+            if let sec = activeHandoff?.secondaryExternalSubtitleURL,
+               FileManager.default.fileExists(atPath: sec.path) {
+                e.selectSecondarySidecarSubtitle(url: sec)
+                secondaryExternalURL = sec
+                secondaryExternalName = sec.deletingPathExtension().lastPathComponent
+            } else if let sec = secondaryExternalURL, FileManager.default.fileExists(atPath: sec.path),
+                      activeHandoff == nil {
+                // keep per-item state untouched when switching episodes
             }
 
             refreshOverlayNow(from: e)
@@ -435,6 +490,10 @@ public final class LocalPlaybackSession: ObservableObject {
                 if FileManager.default.fileExists(atPath: pendingPath) {
                     Task { [weak self] in await self?.addExternalSubtitle(from: URL(fileURLWithPath: pendingPath)) }
                 }
+            }
+            if !didShowLaunchNotice, let notice = config.launchNotice, !notice.isEmpty {
+                didShowLaunchNotice = true
+                toast(notice, duration: 4.5)
             }
             pokeControls()
             saveProgressNow()
@@ -596,6 +655,41 @@ public final class LocalPlaybackSession: ObservableObject {
         let newChapters = e.mediaChapters.map { LocalChapter(id: $0.id, name: $0.name, startSeconds: $0.startSeconds) }
         if newChapters != chapters { chapters = newChapters }
         refreshPlaylistFlags()
+    }
+
+    nonisolated private static func languageMatches(_ a: String?, _ b: String?) -> Bool {
+        guard let x = a?.lowercased(), let y = b?.lowercased(), !x.isEmpty, !y.isEmpty else { return false }
+        if x == y { return true }
+        let norm: (String) -> String = { code in
+            switch code.prefix(2) {
+            case "ja": return "jpn"
+            case "zh": return "chi"
+            case "en": return "eng"
+            case "ko": return "kor"
+            case "fr": return "fra"
+            case "de": return "ger"
+            case "es": return "spa"
+            case "ru": return "rus"
+            default: return code
+            }
+        }
+        return norm(x) == norm(y)
+    }
+
+    nonisolated private static func matchTrack<T>(in tracks: [T], name: String?, language: String?,
+                                                  id: (T) -> Int, trackName: (T) -> String,
+                                                  trackLanguage: (T) -> String?) -> T? {
+        if let language, let hit = tracks.first(where: { languageMatches(trackLanguage($0), language) }) {
+            if let name, let named = tracks.first(where: { languageMatches(trackLanguage($0), language) && trackName($0) == name }) {
+                return named
+            }
+            return hit
+        }
+        return nil
+    }
+
+    nonisolated private static func matchTrack(in tracks: [TrackInfo], name: String?, language: String?) -> TrackInfo? {
+        Self.matchTrack(in: tracks, name: name, language: language, id: { $0.id }, trackName: { $0.name }, trackLanguage: { $0.language })
     }
 
     nonisolated private static func makeTrack(_ t: TrackInfo) -> LocalTrack {
@@ -889,10 +983,12 @@ public final class LocalPlaybackSession: ObservableObject {
             e.selectSecondarySubtitleTrack(index: id)
             activeSecondarySubtitleTrackID = id
             secondaryExternalName = nil
+            secondaryExternalURL = nil
         } else {
             e.clearSecondarySubtitle()
             activeSecondarySubtitleTrackID = nil
             secondaryExternalName = nil
+            secondaryExternalURL = nil
             secondaryOverlay = []
         }
         refreshOverlayNow(from: e)
@@ -904,6 +1000,7 @@ public final class LocalPlaybackSession: ObservableObject {
         guard let persistent else { return }
         engine?.selectSecondarySidecarSubtitle(url: persistent)
         secondaryExternalName = sourceURL.deletingPathExtension().lastPathComponent
+        secondaryExternalURL = persistent
         activeSecondarySubtitleTrackID = nil
         toast("已加载第二外挂字幕")
         pokeControls()
@@ -1403,11 +1500,11 @@ public final class LocalPlaybackSession: ObservableObject {
         }
     }
 
-    private func toast(_ message: String) {
+    private func toast(_ message: String, duration: TimeInterval = 2.0) {
         toastMessage = message
         toastTask?.cancel()
         toastTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(max(0.5, duration) * 1_000_000_000))
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 self?.toastMessage = nil
@@ -1441,10 +1538,50 @@ public final class LocalPlaybackSession: ObservableObject {
         gestureHUDText = nil
     }
 
+    public func makeHandoffState() -> LocalPlayerHandoffState {
+        let extBase = externalBase
+        var externalURL: URL?
+        var embeddedLang: String?
+        var embeddedName: String?
+        var isOff = false
+        if let id = activeSubtitleTrackID {
+            if id >= extBase {
+                let idx = id - extBase
+                if externalSubtitles.indices.contains(idx) { externalURL = externalSubtitles[idx].url }
+            } else if let track = subtitleTracks.first(where: { $0.id == id }) {
+                embeddedLang = track.language
+                embeddedName = track.name
+            }
+        } else {
+            isOff = true
+        }
+        let audio = audioTracks.first(where: { $0.id == activeAudioTrackID })
+            ?? audioTracks.first(where: { $0.isDefault })
+            ?? audioTracks.first
+        return LocalPlayerHandoffState(
+            time: currentTime,
+            rate: rate,
+            volume: volume,
+            isMuted: isMuted,
+            aspectMode: aspect,
+            zoomScale: zoomScale,
+            zoomOffset: zoomOffset,
+            subtitleIsOff: isOff,
+            externalSubtitleURL: externalURL,
+            secondaryExternalSubtitleURL: secondaryExternalURL,
+            embeddedSubtitleLanguage: embeddedLang,
+            embeddedSubtitleName: embeddedName,
+            subtitleDelay: subtitleDelay,
+            subtitleFontScale: subtitleFontScale,
+            audioTrackName: audio?.name,
+            audioTrackLanguage: audio?.language
+        )
+    }
+
     public func switchToInterpolationPlayer() {
         pause()
         saveProgressNow()
-        callbacks.onSwitchToInterpolation?(currentTime)
+        callbacks.onSwitchToInterpolation?(makeHandoffState())
     }
 
     public func close() {

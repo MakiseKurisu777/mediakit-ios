@@ -794,8 +794,10 @@ final class LocalPlayerUITests: XCTestCase {
         let moreAgain = revealInterpolationButton("更多", in: app, timeout: 8)
         XCTAssertTrue(alive(moreAgain), "补帧播放器「更多」按钮不可点击")
         moreAgain.tap()
-        let switchToUniversalAction = "用全能播放器打开（外挂字幕 / 倍速 / 手势）"
-        XCTAssertTrue(tapAnyButton(title: switchToUniversalAction, in: app, timeout: 8), "补帧播放器更多菜单缺少切到全能播放器选项")
+        XCTAssertTrue(any("interp.sheetDone", app).waitForExistence(timeout: 8), "补帧播放器更多面板未打开")
+        let switchUniversal = app.buttons["interp.switchUniversal"].firstMatch
+        XCTAssertTrue(scrollToHittable(switchUniversal, in: app, maxUp: 8, maxDown: 2), "补帧播放器更多面板缺少切到全能播放器选项")
+        switchUniversal.tap()
         let status = any("universal.statusProbe", app)
         XCTAssertTrue(status.waitForExistence(timeout: 12), "切换后未打开全能播放器")
         XCTAssertTrue(labelContains(status, "phase=playing", 40), "MP4 在全能播放器中未播放: \(status.label)")
@@ -823,6 +825,61 @@ final class LocalPlayerUITests: XCTestCase {
         XCTAssertTrue(alive(closeAgain), "切回补帧播放器后「关闭」按钮不可点击")
         closeAgain.tap()
         XCTAssertTrue(app.navigationBars["Archive"].waitForExistence(timeout: 8), "关闭播放器后未返回 Archive 目录")
+    }
+
+    func testUniversal05BInterpolationSubtitlesAndTools() {
+        let app = launchApp()
+        ensureDownloadsRoot(app)
+
+        let archiveFolder = any("folder.Archive", app)
+        XCTAssertTrue(archiveFolder.waitForExistence(timeout: 5))
+        archiveFolder.tap()
+        XCTAssertTrue(app.navigationBars["Archive"].waitForExistence(timeout: 5))
+        let interviewA = app.staticTexts["Interview A"].firstMatch
+        XCTAssertTrue(scrollToHittable(interviewA, in: app), "Archive 内找不到 Interview A.mp4")
+        interviewA.tap()
+
+        let moreBtn = revealInterpolationButton("更多", in: app, timeout: 25)
+        XCTAssertTrue(moreBtn.waitForExistence(timeout: 5), "MP4 默认未走补帧播放器")
+
+        // Subtitle sheet: auto-matched sidecar SRT appears and can be selected/adjusted.
+        let subtitleBtn = revealInterpolationButton("字幕", in: app, timeout: 8)
+        XCTAssertTrue(alive(subtitleBtn), "补帧播放器缺少字幕按钮")
+        subtitleBtn.tap()
+        XCTAssertTrue(any("interp.sheetDone", app).waitForExistence(timeout: 8), "字幕面板未打开")
+        let extOption = app.buttons["interp.subtitleOption.ext-0"].firstMatch
+        XCTAssertTrue(extOption.waitForExistence(timeout: 8), "补帧播放器未自动匹配同目录外挂字幕")
+        extOption.tap()
+        let plus = app.buttons["interp.subtitleDelayPlus"].firstMatch
+        if alive(plus) {
+            scrollToHittable(plus, in: app, maxUp: 4, maxDown: 2)
+            plus.tap()
+        }
+        capture("Interpolation-SubtitleSheet")
+        any("interp.sheetDone", app).tap()
+        XCTAssertFalse(any("interp.sheetDone", app).waitForExistence(timeout: 2), "字幕面板未关闭")
+
+        // More panel: aspect / A-B / sleep / bookmarks / screenshot / status exist and A-B works.
+        let moreAgain = revealInterpolationButton("更多", in: app, timeout: 8)
+        XCTAssertTrue(alive(moreAgain))
+        moreAgain.tap()
+        XCTAssertTrue(any("interp.sheetDone", app).waitForExistence(timeout: 8), "更多面板未打开")
+        let ab = app.buttons["interp.abButton"].firstMatch
+        XCTAssertTrue(scrollToHittable(ab, in: app, maxUp: 8, maxDown: 2), "补帧更多面板缺少 A-B 循环")
+        ab.tap()
+        let abClear = app.buttons["interp.abClear"].firstMatch
+        XCTAssertTrue(scrollToHittable(abClear, in: app, maxUp: 4, maxDown: 2), "标记 A 点后未出现清除 A-B 按钮")
+        capture("Interpolation-MoreSheet")
+        any("interp.sheetDone", app).tap()
+
+        // Switch to universal keeps the selected external subtitle reference.
+        let moreThird = revealInterpolationButton("更多", in: app, timeout: 8)
+        moreThird.tap()
+        let switchUniversal = app.buttons["interp.switchUniversal"].firstMatch
+        XCTAssertTrue(scrollToHittable(switchUniversal, in: app, maxUp: 10, maxDown: 2))
+        switchUniversal.tap()
+        XCTAssertTrue(any("universal.statusProbe", app).waitForExistence(timeout: 12), "补帧切全能失败")
+        closeUniversalPlayer(app)
     }
 
     func testUniversal06PlayerSettingsSectionUI() {

@@ -69,6 +69,7 @@ run_family() {
     done
     original=Demo/range/segments.mp4
     cp "$original" "$movies/Archive/Interview A.mp4"
+    cp "$fix/ep02.zh-CN.srt" "$movies/Archive/Interview A.zh-CN.srt"
     cp "$sample" "$movies/Interview B.mp4"
     cp "$sample" "$movies/Interview A.mp4"
 

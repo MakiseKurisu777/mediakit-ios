@@ -2,7 +2,11 @@ import AVFoundation
 import Combine
 import CoreMedia
 import CoreVideo
+import LocalPlayerEngine
+import Photos
+import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 import VideoToolbox
 
 enum FrameInterpolationPreference {
@@ -77,13 +81,13 @@ enum FrameInterpolationFallbackReason: Error, Equatable {
         case .disabled: return "设置中的「实时补帧」已关闭"
         case .systemUnavailable: return "实时补帧需要 iOS 26 及以上系统"
         case .deviceUnsupported: return "当前设备不支持 VTLowLatencyFrameInterpolation"
-        case .metadataTimeout: return "读取视频信息超时（超过 4 秒）"
+        case .metadataTimeout: return "读取视频信息超时（超过 8 秒）"
         case .metadataFailed(let message): return "读取视频信息失败：\(message)"
         case .noVideoTrack: return "未找到视频轨道"
         case .frameRateUnavailable: return "无法识别视频帧率"
-        case .frameRateTooHigh(let fps): return String(format: "源帧率为 %.2f fps，补帧仅支持 50 fps 以下", fps)
+        case .frameRateTooHigh(let fps): return String(format: "源帧率为 %.2f fps，超出补帧处理器可用范围", fps)
         case .hdr(let description): return "检测到 \(description)，补帧仅支持 SDR 视频"
-        case .resolutionTooLarge(let width, let height): return "分辨率 \(width)×\(height) 超过低延迟补帧的 1080p 上限，已使用原片播放"
+        case .resolutionTooLarge(let width, let height): return "分辨率 \(width)×\(height) 不受当前补帧处理器支持，已使用原片播放"
         case .unsupportedPixelFormat: return "当前设备的补帧处理器不支持视频像素格式"
         case .configurationUnavailable: return "无法创建补帧配置或像素缓冲池"
         case .sessionStartFailed(let message): return "补帧会话启动失败：\(message)"
@@ -299,11 +303,12 @@ enum FrameInterpolationSupport {
             guard let track = tracks.first else { return .failure(.noVideoTrack) }
 
             async let fpsValue: Float = track.load(.nominalFrameRate)
+            async let minFrameDurationValue: CMTime = track.load(.minFrameDuration)
             async let naturalSizeValue: CGSize = track.load(.naturalSize)
             async let transformValue: CGAffineTransform = track.load(.preferredTransform)
             async let descriptionsValue: [CMFormatDescription] = track.load(.formatDescriptions)
-            let (fps, naturalSize, transform, descriptions) = try await (
-                fpsValue, naturalSizeValue, transformValue, descriptionsValue
+            let (fps, minFrameDuration, naturalSize, transform, descriptions) = try await (
+                fpsValue, minFrameDurationValue, naturalSizeValue, transformValue, descriptionsValue
             )
             if Task.isCancelled { return .failure(.metadataTimeout) }
 
@@ -330,10 +335,20 @@ enum FrameInterpolationSupport {
             guard width > 0, height > 0 else {
                 return .failure(.metadataFailed("无法读取视频尺寸"))
             }
+            // Variable-frame-rate files often report nominalFrameRate == 0. Derive a usable
+            // rate from the minimum frame duration (or default to 30) instead of refusing them.
+            var resolvedFPS = Double(fps)
+            if !(resolvedFPS.isFinite && resolvedFPS > 0),
+               minFrameDuration.isValid, minFrameDuration.seconds.isFinite, minFrameDuration.seconds > 0 {
+                resolvedFPS = 1.0 / minFrameDuration.seconds
+            }
+            if !(resolvedFPS.isFinite && resolvedFPS > 0 && resolvedFPS < 1000) {
+                resolvedFPS = 30.0
+            }
             return .success(FrameInterpolationMediaInfo(
                 width: width,
                 height: height,
-                nominalFrameRate: Double(fps),
+                nominalFrameRate: resolvedFPS,
                 preferredTransform: transform,
                 hdrDescription: hdr
             ))
@@ -433,6 +448,8 @@ final class FrameInterpolator: FrameInterpolationEngineProtocol {
     private var layer: AVSampleBufferDisplayLayer?
     private var previousSampleBuffer: CMSampleBuffer?
     private var pendingSampleBuffer: CMSampleBuffer?
+    private var pendingEnqueues: [CMSampleBuffer] = []
+    private var waitingForRenderer = false
     private var processingTask: Task<Void, Never>?
     private var generation = 0
     private var stopped = false
@@ -513,7 +530,13 @@ final class FrameInterpolator: FrameInterpolationEngineProtocol {
         generation += 1
         pendingSampleBuffer = nil
         previousSampleBuffer = nil
-        layer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+        let renderer = layer.sampleBufferRenderer
+        enqueueQueue.async { [weak self] in
+            self?.pendingEnqueues.removeAll()
+            self?.waitingForRenderer = false
+            renderer.stopRequestingMediaData()
+            renderer.flush(removingDisplayedImage: true, completionHandler: nil)
+        }
     }
 
     func update(itemTime: CMTime) {
@@ -569,6 +592,13 @@ final class FrameInterpolator: FrameInterpolationEngineProtocol {
         let delta = CMTimeSubtract(sampleBuffer.presentationTimeStamp, previous.presentationTimeStamp)
         let deltaSeconds = delta.seconds
         guard delta.isValid, deltaSeconds.isFinite, deltaSeconds > 0, deltaSeconds < 0.25 else {
+            if delta.isValid, deltaSeconds.isFinite, deltaSeconds <= 0 {
+                // Never send a backwards timestamp to AVSampleBufferDisplayLayer; that stalls playback.
+                previousSampleBuffer = sampleBuffer
+                stats.droppedSourceFrameCount += 1
+                notifyStats()
+                return
+            }
             previousSampleBuffer = sampleBuffer
             enqueue(sampleBuffer)
             notifyStats()
@@ -588,7 +618,7 @@ final class FrameInterpolator: FrameInterpolationEngineProtocol {
             let previousPTS = previous.presentationTimeStamp
             let nextPTS = sampleBuffer.presentationTimeStamp
             let midSeconds = (previousPTS.seconds + nextPTS.seconds) / 2
-            let midPTS = CMTime(seconds: midSeconds, preferredTimescale: 600)
+            let midPTS = CMTime(seconds: midSeconds, preferredTimescale: 120000)
             guard let previousFrame = VTFrameProcessorFrame(buffer: previousImage, presentationTimeStamp: previousPTS),
                   let nextFrame = VTFrameProcessorFrame(buffer: nextImage, presentationTimeStamp: nextPTS) else {
                 throw Fault.missingImageBuffer
@@ -664,8 +694,12 @@ final class FrameInterpolator: FrameInterpolationEngineProtocol {
         pendingSampleBuffer = nil
         previousSampleBuffer = nil
         guard let renderer = layer?.sampleBufferRenderer else { return }
-        renderer.stopRequestingMediaData()
-        renderer.flush(removingDisplayedImage: true, completionHandler: nil)
+        enqueueQueue.async { [weak self] in
+            self?.pendingEnqueues.removeAll()
+            self?.waitingForRenderer = false
+            renderer.stopRequestingMediaData()
+            renderer.flush(removingDisplayedImage: true, completionHandler: nil)
+        }
     }
 
     func stop() async {
@@ -678,8 +712,12 @@ final class FrameInterpolator: FrameInterpolationEngineProtocol {
         task?.cancel()
         if let task { _ = await task.value }
         if let renderer = layer?.sampleBufferRenderer {
-            renderer.stopRequestingMediaData()
-            renderer.flush(removingDisplayedImage: true, completionHandler: nil)
+            enqueueQueue.sync {
+                pendingEnqueues.removeAll()
+                waitingForRenderer = false
+                renderer.stopRequestingMediaData()
+                renderer.flush(removingDisplayedImage: true, completionHandler: nil)
+            }
         }
         if frameProcessorActive {
             processor?.endSession()
@@ -694,24 +732,51 @@ final class FrameInterpolator: FrameInterpolationEngineProtocol {
     }
 
     private func enqueue(_ sampleBuffer: CMSampleBuffer) {
-        guard let renderer = layer?.sampleBufferRenderer else { return }
+        enqueueQueue.async { [weak self] in
+            self?.enqueueOnQueue(sampleBuffer)
+        }
+    }
+
+    /// All renderer.enqueue calls are serialized on enqueueQueue in strict FIFO PTS order.
+    /// Previously multiple requestMediaDataWhenReady callbacks could enqueue old frames after newer
+    /// ones, which made AVSampleBufferDisplayLayer freeze or stutter (looked like interpolation
+    /// "sometimes not working").
+    private func enqueueOnQueue(_ sampleBuffer: CMSampleBuffer) {
+        guard !stopped, let renderer = layer?.sampleBufferRenderer else { return }
         if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
-            onEvent?(.rendererNeedsFlush)
+            pendingEnqueues.removeAll()
+            DispatchQueue.main.async { [weak self] in self?.onEvent?(.rendererNeedsFlush) }
             return
         }
-        if renderer.isReadyForMoreMediaData {
-            renderer.enqueue(sampleBuffer)
-            if renderer.status == .failed {
-                onEvent?(.rendererNeedsFlush)
+        pendingEnqueues.append(sampleBuffer)
+        if pendingEnqueues.count > 6 {
+            pendingEnqueues.removeFirst()
+        }
+        drainEnqueuesOnQueue()
+    }
+
+    private func drainEnqueuesOnQueue() {
+        guard let renderer = layer?.sampleBufferRenderer else { return }
+        while !pendingEnqueues.isEmpty, renderer.isReadyForMoreMediaData {
+            let next = pendingEnqueues.removeFirst()
+            renderer.enqueue(next)
+            if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
+                pendingEnqueues.removeAll()
+                waitingForRenderer = false
+                renderer.stopRequestingMediaData()
+                DispatchQueue.main.async { [weak self] in self?.onEvent?(.rendererNeedsFlush) }
+                return
             }
-            return
         }
-        stats.rendererBackpressureCount += 1
-        renderer.requestMediaDataWhenReady(on: enqueueQueue) { [weak renderer] in
-            guard let renderer else { return }
-            renderer.stopRequestingMediaData()
-            if renderer.isReadyForMoreMediaData {
-                renderer.enqueue(sampleBuffer)
+        if pendingEnqueues.isEmpty {
+            if waitingForRenderer {
+                waitingForRenderer = false
+                renderer.stopRequestingMediaData()
+            }
+        } else if !waitingForRenderer {
+            waitingForRenderer = true
+            renderer.requestMediaDataWhenReady(on: enqueueQueue) { [weak self] in
+                self?.drainEnqueuesOnQueue()
             }
         }
     }
@@ -783,15 +848,20 @@ private enum PanMode {
     case volume
 }
 
-final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecognizerDelegate {
+final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecognizerDelegate, UIDocumentPickerDelegate {
     var onClose: (() -> Void)?
     var onSwitchToSystem: ((CMTime) -> Void)?
-    var onSwitchToUniversal: ((CMTime) -> Void)?
+    var onSwitchToUniversal: ((LocalPlayerHandoffState) -> Void)?
+    var onAutoFallbackToUniversal: ((LocalPlayerHandoffState, String) -> Void)?
+    var onSelectMedia: ((URL, LocalPlayerHandoffState) -> Void)?
     var initialStartTime: CMTime?
     private var pendingStartTime: CMTime?
 
     private let url: URL
     private let startLandscape: Bool
+    private let playlistURLs: [URL]
+    private let autoFallbackToUniversalEnabled: Bool
+    private var initialState: LocalPlayerHandoffState
     private let player = AVPlayer()
     private let playerLayer = AVPlayerLayer()
     private let displayLayer = AVSampleBufferDisplayLayer()
@@ -855,14 +925,20 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
     private var isLandscapePresentation = false
 
     private let controlsContainer = UIView()
+    private let subtitleOverlay = LocalSubtitleOverlayUIView()
     private let topGradient = CAGradientLayer()
     private let bottomGradient = CAGradientLayer()
     private let closeButton = UIButton(type: .system)
     private let moreButton = UIButton(type: .system)
+    private let subtitleButton = UIButton(type: .system)
+    private let audioButton = UIButton(type: .system)
     private let rotateButton = UIButton(type: .system)
+    private let titleLabel = UILabel()
     private let playButton = UIButton(type: .system)
     private let skipBackButton = UIButton(type: .system)
     private let skipForwardButton = UIButton(type: .system)
+    private let prevButton = UIButton(type: .system)
+    private let nextButton = UIButton(type: .system)
     private let muteButton = UIButton(type: .system)
     private let lockButton = UIButton(type: .system)
     private let speedButton = UIButton(type: .system)
@@ -877,9 +953,59 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
     private let statusDetailView = UITextView()
     private let statusPanelCloseButton = UIButton(type: .system)
 
-    init(url: URL, startLandscape: Bool = false) {
+    // Full-featured player state (subtitles, audio, playlist, playback helpers).
+    private let model = InterpolationPlayerModel()
+    private let legibleOutput = AVPlayerItemLegibleOutput(mediaSubtypesForNativeRepresentation: [])
+    private let legibleDelegate = InterpolationLegibleOutputDelegate()
+    private var legibleGroup: AVMediaSelectionGroup?
+    private var legibleOptions: [AVMediaSelectionOption] = []
+    private var audioGroup: AVMediaSelectionGroup?
+    private var audioOptions: [AVMediaSelectionOption] = []
+    private var externalSubtitleMatches: [MediaFileSupport.SubtitleMatch] = []
+    private var externalSubtitleDocs: [String: LocalParsedSubtitleDocument] = [:]
+    private var activeExternalSubtitleURL: URL?
+    private var activeExternalSubtitleDoc: LocalParsedSubtitleDocument?
+    private var activeSecondaryExternalURL: URL?
+    private var activeSecondaryExternalDoc: LocalParsedSubtitleDocument?
+    private var selectedSubtitleID: String?
+    private var selectedSecondarySubtitleID: String?
+    private var legibleCues: [LocalOverlayCue] = []
+    private var subtitleLoadGeneration = 0
+    private var secondaryLoadGeneration = 0
+    private var activeAudioOptionIndex: Int?
+    private var pendingEmbeddedHandoff: (name: String?, language: String?)?
+    private var awaitingEmbeddedResolution = false
+    private var subtitleDelay: Double = 0
+    private var subtitleFontScale: Double = 1
+    private var isSubtitleOff = false
+    private var didApplyInitialSubtitle = false
+    private var selectionTask: Task<Void, Never>?
+    private var aspectMode: LocalAspectMode = .fit
+    private var zoomScale: CGFloat = 1
+    private var repeatMode: LocalRepeatMode = .off
+    private var abStart: Double?
+    private var abEnd: Double?
+    private var sleepTimer: Timer?
+    private var sleepDeadline: Date?
+    private var sleepDuration: TimeInterval?
+    private var lastProgressSave: CFTimeInterval = 0
+    private var savedRecord: PlaybackProgressRecord?
+    private var didPrepareFallbackToUniversal = false
+    private var isAutoNextTransition = false
+    private var lastAspectApplied: (LocalAspectMode, CGFloat)?
+    private var lastPlaylistAvailability = false
+
+    convenience init(url: URL, startLandscape: Bool = false) {
+        self.init(url: url, startLandscape: startLandscape, playlist: [], initialState: nil, autoFallbackToUniversal: false)
+    }
+
+    init(url: URL, startLandscape: Bool = false, playlist: [URL] = [],
+         initialState: LocalPlayerHandoffState? = nil, autoFallbackToUniversal: Bool = true) {
         self.url = url
         self.startLandscape = startLandscape
+        self.playlistURLs = playlist.isEmpty ? MediaFileSupport.siblingVideos(for: url) : playlist
+        self.autoFallbackToUniversalEnabled = autoFallbackToUniversal
+        self.initialState = initialState ?? LocalPlayerHandoffState()
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .fullScreen
     }
@@ -901,15 +1027,21 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
         view.backgroundColor = .black
         modalPresentationCapturesStatusBarAppearance = true
         originalBrightness = UIScreen.main.brightness
+        prepareInitialStateBeforeSetup()
         setupDisplayLayer()
+        setupSubtitleOverlay()
         setupPlayer()
         setupControls()
+        wireModelCallbacks()
         updateTimeUI(.zero)
         updateVolumeUI()
         updateSpeedButton()
         updateLockButton()
         updateRotateButton()
+        refreshPlaylistButtons()
         updateStatusUI(forceRecord: false)
+        refreshPanelModel()
+        updateSubtitleOverlay(at: 0)
         controlsContainer.alpha = 0
         controlsContainer.isHidden = true
         controlsVisible = false
@@ -931,6 +1063,7 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        savePlaybackProgress(force: true)
         stopPlayback()
     }
 
@@ -948,8 +1081,75 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
         if let initialStartTime, initialStartTime.isValid, initialStartTime.seconds.isFinite, initialStartTime.seconds > 0 {
             pendingStartTime = initialStartTime
             self.initialStartTime = nil
-            applyPendingStartTimeIfReady()
         }
+        applyPendingStartTimeIfReady()
+    }
+
+    private func prepareInitialStateBeforeSetup() {
+        let defaults = UserDefaults.standard
+        let handoff = initialState
+        savedRecord = PlaybackHistoryStore.shared.progress(for: url)
+        let freshOpen = !(handoff.time.isFinite && handoff.time > 0.05)
+        if !freshOpen {
+            pendingStartTime = CMTime(seconds: handoff.time, preferredTimescale: 600)
+        } else if defaults.bool(forKey: PlayerPreferenceKey.resumePlayback),
+                  let rec = savedRecord,
+                  let resume = PlaybackHistoryStore.resumeTarget(for: rec), resume > 0 {
+            pendingStartTime = CMTime(seconds: resume, preferredTimescale: 600)
+        }
+        subtitleDelay = handoff.subtitleDelay.isFinite ? handoff.subtitleDelay : 0
+        let defaultScale = defaults.double(forKey: PlayerPreferenceKey.subtitleFontScale)
+        if handoff.subtitleFontScale.isFinite && handoff.subtitleFontScale > 0.2 {
+            subtitleFontScale = min(2.0, max(0.6, handoff.subtitleFontScale))
+        } else {
+            subtitleFontScale = defaultScale > 0.2 ? min(2.0, max(0.6, defaultScale)) : 1.0
+        }
+        playbackRate = min(2.0, max(0.25, handoff.rate.isFinite && handoff.rate > 0 ? handoff.rate : 1.0))
+        if freshOpen, abs(playbackRate - 1.0) < 0.001, let rec = savedRecord,
+           rec.playbackRate.isFinite, rec.playbackRate > 0 {
+            playbackRate = min(2.0, max(0.25, rec.playbackRate))
+        }
+        aspectMode = handoff.aspectMode
+        let initialZoom = handoff.zoomScale > 0.2 ? min(3.0, handoff.zoomScale) : 1.0
+        zoomScale = CGFloat(initialZoom)
+        prepareExternalSubtitleOptions()
+    }
+
+    private func prepareExternalSubtitleOptions() {
+        let raw = UserDefaults.standard.string(forKey: PlayerPreferenceKey.preferredSubtitleLanguage) ?? "zh"
+        let lang = raw == "none" ? "" : raw
+        var matches = MediaFileSupport.externalSubtitles(for: url, preferredLanguage: lang)
+        func appendExtra(_ candidate: URL?) {
+            guard let candidate, FileManager.default.fileExists(atPath: candidate.path) else { return }
+            let path = candidate.standardizedFileURL.path
+            guard !matches.contains(where: { $0.url.standardizedFileURL.path == path }) else { return }
+            matches.append(MediaFileSupport.SubtitleMatch(
+                url: candidate, suffix: "", label: "已导入字幕", languageCode: nil, isExactStem: false
+            ))
+        }
+        appendExtra(initialState.externalSubtitleURL)
+        appendExtra(initialState.secondaryExternalSubtitleURL)
+        appendExtra(savedRecord?.externalSubtitleURL(
+            videoURL: url, documentsURL: PlaybackHistoryStore.defaultDocumentsURL, sidecars: matches
+        ))
+        externalSubtitleMatches = matches
+        applyInitialSubtitleSelection()
+    }
+
+    private func setupSubtitleOverlay() {
+        subtitleOverlay.translatesAutoresizingMaskIntoConstraints = false
+        subtitleOverlay.isUserInteractionEnabled = false
+        subtitleOverlay.backgroundColor = .clear
+        subtitleOverlay.fontScale = subtitleFontScale
+        subtitleOverlay.controlsVisible = false
+        subtitleOverlay.bottomBarHeight = 46
+        view.addSubview(subtitleOverlay)
+        NSLayoutConstraint.activate([
+            subtitleOverlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            subtitleOverlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            subtitleOverlay.topAnchor.constraint(equalTo: view.topAnchor),
+            subtitleOverlay.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
     }
 
     /// 从全能/系统播放器切回、或带进度续播时，等 AVPlayerItem 就绪后再 seek，避免准备阶段 seek 被丢弃。
@@ -964,6 +1164,838 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
                 self.updateTimeUI(self.player.currentTime())
             }
         }
+    }
+
+    // MARK: - Full-featured playback helpers (subtitles / audio / playlist / tools)
+
+    private func wireModelCallbacks() {
+        model.onSelectSubtitle = { [weak self] id in self?.selectSubtitle(id: id) }
+        model.onSelectSecondarySubtitle = { [weak self] id in self?.selectSecondarySubtitle(id: id) }
+        model.onSetSubtitleDelay = { [weak self] value in self?.setSubtitleDelay(value) }
+        model.onSetSubtitleFontScale = { [weak self] value in self?.setSubtitleFontScale(value) }
+        model.onImportSubtitle = { [weak self] in self?.presentSubtitleImporter() }
+        model.onSelectAudio = { [weak self] id in
+            guard let self, let idx = Int(id.replacingOccurrences(of: "audio-", with: "")) else { return }
+            self.selectAudioOption(index: idx)
+        }
+        model.onSelectPlaylistIndex = { [weak self] idx in self?.playPlaylistItem(index: idx) }
+        model.onSetAspect = { [weak self] mode in self?.setAspectMode(mode) }
+        model.onSetZoom = { [weak self] value in self?.setZoom(CGFloat(value)) }
+        model.onCycleRepeat = { [weak self] in self?.cycleRepeatMode() }
+        model.onMarkAB = { [weak self] in self?.markABPoint() }
+        model.onClearAB = { [weak self] in self?.clearABLoop() }
+        model.onSetSleep = { [weak self] seconds in self?.setSleepTimer(seconds) }
+        model.onScreenshot = { [weak self] in self?.captureScreenshot() }
+        model.onAddBookmark = { [weak self] in self?.addBookmarkAtCurrentTime() }
+        model.onSelectBookmark = { [weak self] bookmark in
+            guard let self else { return }
+            self.finishPanelAndRun { self.seek(to: bookmark.seconds) }
+        }
+        model.onDeleteBookmark = { [weak self] bookmark in self?.deleteBookmark(bookmark) }
+        model.onSwitchUniversal = { [weak self] in self?.openUniversalPlayer() }
+        model.onSwitchSystem = { [weak self] in self?.openSystemPlayer() }
+    }
+
+    private func playbackKey() -> String {
+        let docs = PlaybackHistoryStore.defaultDocumentsURL
+        return MediaFileSupport.relativePath(of: url, under: docs) ?? url.lastPathComponent
+    }
+
+    private func subtitleID(forExternalURL target: URL) -> String? {
+        let path = target.standardizedFileURL.path
+        guard let idx = externalSubtitleMatches.firstIndex(where: { $0.url.standardizedFileURL.path == path }) else { return nil }
+        return "ext-\(idx)"
+    }
+
+    private func externalURL(forSubtitleID id: String) -> URL? {
+        guard id.hasPrefix("ext-"), let idx = Int(id.dropFirst(4)), externalSubtitleMatches.indices.contains(idx) else { return nil }
+        return externalSubtitleMatches[idx].url
+    }
+
+    private func applyInitialSubtitleSelection() {
+        let defaults = UserDefaults.standard
+        let handoff = initialState
+        let freshOpen = !(handoff.time.isFinite && handoff.time > 0.05)
+
+        if let ext = handoff.externalSubtitleURL, let sid = subtitleID(forExternalURL: ext) {
+            selectSubtitle(id: sid, silent: true, skipSave: true)
+            return
+        }
+        if handoff.subtitleIsOff && freshOpen {
+            disableSubtitles(silent: true, skipSave: true)
+            return
+        }
+        if freshOpen, let rec = savedRecord {
+            if rec.subtitleTrackID == -1 {
+                disableSubtitles(silent: true, skipSave: true)
+                return
+            }
+            if let ext = rec.externalSubtitleURL(
+                videoURL: url, documentsURL: PlaybackHistoryStore.defaultDocumentsURL, sidecars: externalSubtitleMatches
+            ), let sid = subtitleID(forExternalURL: ext) {
+                selectSubtitle(id: sid, silent: true, skipSave: true)
+                return
+            }
+        }
+        if handoff.embeddedSubtitleLanguage != nil || handoff.embeddedSubtitleName != nil {
+            pendingEmbeddedHandoff = (handoff.embeddedSubtitleName, handoff.embeddedSubtitleLanguage)
+            awaitingEmbeddedResolution = true
+            return
+        }
+        let autoLoad = defaults.bool(forKey: PlayerPreferenceKey.autoLoadExternalSubtitles)
+        let preferExternal = defaults.bool(forKey: PlayerPreferenceKey.preferExternalSubtitles)
+        if autoLoad, !externalSubtitleMatches.isEmpty, preferExternal {
+            selectSubtitle(id: "ext-0", silent: true, skipSave: true)
+        } else if autoLoad {
+            awaitingEmbeddedResolution = true
+        }
+    }
+
+    private func loadPlaybackSelections(for item: AVPlayerItem) {
+        selectionTask?.cancel()
+        let asset = item.asset
+        selectionTask = Task { @MainActor [weak self] in
+            async let audioGroupValue = try? await asset.loadMediaSelectionGroup(for: .audible)
+            async let legibleGroupValue = try? await asset.loadMediaSelectionGroup(for: .legible)
+            let (loadedAudio, loadedLegible) = await (audioGroupValue, legibleGroupValue)
+            guard let self, self.player.currentItem === item, !Task.isCancelled else { return }
+            self.audioGroup = loadedAudio
+            self.audioOptions = loadedAudio?.options ?? []
+            self.legibleGroup = loadedLegible
+            self.legibleOptions = loadedLegible?.options ?? []
+            self.applyInitialAudioSelectionIfNeeded()
+            self.applyPendingEmbeddedResolution()
+            self.refreshPanelModel()
+        }
+    }
+
+    private func optionLanguage(_ option: AVMediaSelectionOption) -> String? {
+        if let tag = option.extendedLanguageTag, !tag.isEmpty { return tag }
+        if let code = option.locale?.language.languageCode?.identifier, !code.isEmpty { return code }
+        if let raw = option.locale?.identifier, !raw.isEmpty {
+            return raw.split(separator: "_").first.map(String.init) ?? raw
+        }
+        return nil
+    }
+
+    private func languagesCompatible(_ a: String?, _ b: String?) -> Bool {
+        guard let x = a?.lowercased(), let y = b?.lowercased(), !x.isEmpty, !y.isEmpty else { return false }
+        if x == y { return true }
+        func norm(_ code: String) -> String {
+            switch code.prefix(2) {
+            case "ja": return "jpn"
+            case "zh": return "chi"
+            case "en": return "eng"
+            case "ko": return "kor"
+            case "fr": return "fra"
+            case "de": return "ger"
+            case "es": return "spa"
+            case "ru": return "rus"
+            default: return code
+            }
+        }
+        return norm(x) == norm(y)
+    }
+
+    private func audioTitle(_ option: AVMediaSelectionOption, index: Int) -> String {
+        if !option.displayName.isEmpty { return option.displayName }
+        return "音轨 \(index + 1)"
+    }
+
+    private func subtitleTitle(_ option: AVMediaSelectionOption, index: Int) -> String {
+        if !option.displayName.isEmpty { return option.displayName }
+        return "内封字幕 \(index + 1)"
+    }
+
+    private func applyInitialAudioSelectionIfNeeded() {
+        guard let item = player.currentItem, !audioOptions.isEmpty else { return }
+        let handoff = initialState
+        if let lang = handoff.audioTrackLanguage, let hit = audioOptions.firstIndex(where: { languagesCompatible(optionLanguage($0), lang) }) {
+            if let name = handoff.audioTrackName, let named = audioOptions.firstIndex(where: {
+                languagesCompatible(optionLanguage($0), lang) && $0.displayName == name
+            }) {
+                selectAudioOption(index: named, silent: true)
+            } else {
+                selectAudioOption(index: hit, silent: true)
+            }
+            return
+        }
+        if let name = handoff.audioTrackName, let named = audioOptions.firstIndex(where: { $0.displayName == name }) {
+            selectAudioOption(index: named, silent: true)
+            return
+        }
+        if let group = audioGroup,
+           let selected = item.currentMediaSelection.selectedMediaOption(in: group),
+           let idx = audioOptions.firstIndex(of: selected) {
+            activeAudioOptionIndex = idx
+        } else if activeAudioOptionIndex == nil {
+            activeAudioOptionIndex = 0
+        }
+    }
+
+    private func applyPendingEmbeddedResolution() {
+        guard !isSubtitleOff, activeExternalSubtitleURL == nil else { return }
+        if selectedSubtitleID?.hasPrefix("emb-") == true {
+            if let id = selectedSubtitleID, let idx = Int(id.dropFirst(4)), legibleOptions.indices.contains(idx),
+               let group = legibleGroup {
+                player.currentItem?.select(legibleOptions[idx], in: group)
+            }
+            return
+        }
+        if let pending = pendingEmbeddedHandoff, !legibleOptions.isEmpty {
+            pendingEmbeddedHandoff = nil
+            if let idx = legibleOptions.firstIndex(where: { option in
+                if let name = pending.name, !name.isEmpty, option.displayName == name { return true }
+                return languagesCompatible(optionLanguage(option), pending.language)
+            }) {
+                selectSubtitle(id: "emb-\(idx)", silent: true, skipSave: true)
+                return
+            }
+        }
+        if awaitingEmbeddedResolution {
+            awaitingEmbeddedResolution = false
+            let prefRaw = UserDefaults.standard.string(forKey: PlayerPreferenceKey.preferredSubtitleLanguage) ?? "zh"
+            let pref = prefRaw == "none" ? "" : prefRaw
+            if !pref.isEmpty, let idx = legibleOptions.firstIndex(where: { languagesCompatible(optionLanguage($0), pref) }) {
+                selectSubtitle(id: "emb-\(idx)", silent: true, skipSave: true)
+            } else if UserDefaults.standard.bool(forKey: PlayerPreferenceKey.autoLoadExternalSubtitles),
+                      !externalSubtitleMatches.isEmpty {
+                selectSubtitle(id: "ext-0", silent: true, skipSave: true)
+            }
+        }
+    }
+
+    private func selectSubtitle(id: String?, silent: Bool = false, skipSave: Bool = false) {
+        guard let id else {
+            disableSubtitles(silent: silent, skipSave: skipSave)
+            return
+        }
+        if id.hasPrefix("ext-") {
+            guard let idx = Int(id.dropFirst(4)), externalSubtitleMatches.indices.contains(idx) else { return }
+            selectExternalSubtitle(index: idx, silent: silent, skipSave: skipSave)
+        } else if id.hasPrefix("emb-") {
+            guard let idx = Int(id.dropFirst(4)), legibleOptions.indices.contains(idx) else {
+                // Embedded options may still be loading; remember the choice.
+                selectedSubtitleID = id
+                isSubtitleOff = false
+                awaitingEmbeddedResolution = true
+                refreshPanelModel()
+                return
+            }
+            selectEmbeddedSubtitle(index: idx, silent: silent, skipSave: skipSave)
+        }
+    }
+
+    private func selectExternalSubtitle(index: Int, silent: Bool, skipSave: Bool) {
+        guard externalSubtitleMatches.indices.contains(index) else { return }
+        let match = externalSubtitleMatches[index]
+        let targetURL = match.url
+        let path = targetURL.standardizedFileURL.path
+        subtitleLoadGeneration += 1
+        let generation = subtitleLoadGeneration
+        selectedSubtitleID = "ext-\(index)"
+        isSubtitleOff = false
+        awaitingEmbeddedResolution = false
+        activeExternalSubtitleURL = targetURL
+        activeExternalSubtitleDoc = externalSubtitleDocs[path]
+        legibleCues = []
+        if let group = legibleGroup { player.currentItem?.select(nil, in: group) }
+        if let doc = externalSubtitleDocs[path] {
+            activeExternalSubtitleDoc = doc
+            updateSubtitleOverlay(at: player.currentTime().seconds)
+        } else {
+            updateSubtitleOverlay(at: player.currentTime().seconds)
+            Task { [weak self] in
+                let parsed = await Task.detached(priority: .userInitiated) { LocalSubtitleParser.parse(url: targetURL) }.value
+                await MainActor.run {
+                    guard let self, generation == self.subtitleLoadGeneration,
+                          self.activeExternalSubtitleURL?.standardizedFileURL.path == path else { return }
+                    if let parsed {
+                        self.externalSubtitleDocs[path] = parsed
+                        self.activeExternalSubtitleDoc = parsed
+                    } else {
+                        self.showToast("字幕解析失败：\(targetURL.lastPathComponent)")
+                    }
+                    self.updateSubtitleOverlay(at: self.player.currentTime().seconds)
+                    self.refreshPanelModel()
+                }
+            }
+        }
+        refreshPanelModel()
+        updateSubtitleOverlay(at: player.currentTime().seconds)
+        if !silent { showToast("已切换字幕：\(match.label)") }
+        if !skipSave { savePlaybackProgress(force: true) }
+    }
+
+    private func selectEmbeddedSubtitle(index: Int, silent: Bool, skipSave: Bool) {
+        guard legibleOptions.indices.contains(index) else { return }
+        subtitleLoadGeneration += 1
+        awaitingEmbeddedResolution = false
+        pendingEmbeddedHandoff = nil
+        activeExternalSubtitleURL = nil
+        activeExternalSubtitleDoc = nil
+        legibleCues = []
+        isSubtitleOff = false
+        selectedSubtitleID = "emb-\(index)"
+        if let group = legibleGroup {
+            player.currentItem?.select(legibleOptions[index], in: group)
+        }
+        refreshPanelModel()
+        updateSubtitleOverlay(at: player.currentTime().seconds)
+        if !silent { showToast("已切换字幕：\(subtitleTitle(legibleOptions[index], index: index))") }
+        if !skipSave { savePlaybackProgress(force: true) }
+    }
+
+    private func disableSubtitles(silent: Bool, skipSave: Bool) {
+        subtitleLoadGeneration += 1
+        awaitingEmbeddedResolution = false
+        pendingEmbeddedHandoff = nil
+        activeExternalSubtitleURL = nil
+        activeExternalSubtitleDoc = nil
+        legibleCues = []
+        selectedSubtitleID = nil
+        isSubtitleOff = true
+        if let group = legibleGroup {
+            player.currentItem?.select(nil, in: group)
+        }
+        refreshPanelModel()
+        updateSubtitleOverlay(at: player.currentTime().seconds)
+        if !silent { showToast("已关闭字幕") }
+        if !skipSave { savePlaybackProgress(force: true) }
+    }
+
+    private func selectSecondarySubtitle(id: String?) {
+        guard let id, let url = externalURL(forSubtitleID: id) else {
+            secondaryLoadGeneration += 1
+            selectedSecondarySubtitleID = nil
+            activeSecondaryExternalURL = nil
+            activeSecondaryExternalDoc = nil
+            updateSubtitleOverlay(at: player.currentTime().seconds)
+            refreshPanelModel()
+            savePlaybackProgress(force: true)
+            return
+        }
+        if activeExternalSubtitleURL?.standardizedFileURL.path == url.standardizedFileURL.path {
+            showToast("副字幕不能与主字幕相同")
+            return
+        }
+        secondaryLoadGeneration += 1
+        let generation = secondaryLoadGeneration
+        selectedSecondarySubtitleID = id
+        activeSecondaryExternalURL = url
+        let path = url.standardizedFileURL.path
+        if let doc = externalSubtitleDocs[path] {
+            activeSecondaryExternalDoc = doc
+            updateSubtitleOverlay(at: player.currentTime().seconds)
+        } else {
+            activeSecondaryExternalDoc = nil
+            Task { [weak self] in
+                let parsed = await Task.detached(priority: .userInitiated) { LocalSubtitleParser.parse(url: url) }.value
+                await MainActor.run {
+                    guard let self, generation == self.secondaryLoadGeneration,
+                          self.activeSecondaryExternalURL?.standardizedFileURL.path == path else { return }
+                    if let parsed {
+                        self.externalSubtitleDocs[path] = parsed
+                        self.activeSecondaryExternalDoc = parsed
+                    } else {
+                        self.showToast("副字幕解析失败：\(url.lastPathComponent)")
+                    }
+                    self.updateSubtitleOverlay(at: self.player.currentTime().seconds)
+                    self.refreshPanelModel()
+                }
+            }
+        }
+        refreshPanelModel()
+        updateSubtitleOverlay(at: player.currentTime().seconds)
+        savePlaybackProgress(force: true)
+    }
+
+    private func setSubtitleDelay(_ delay: Double) {
+        let clamped = max(-10.0, min(10.0, delay))
+        subtitleDelay = (clamped * 10).rounded() / 10
+        updateSubtitleOverlay(at: player.currentTime().seconds)
+        refreshPanelModel()
+    }
+
+    private func setSubtitleFontScale(_ scale: Double) {
+        subtitleFontScale = max(0.6, min(2.0, scale))
+        UserDefaults.standard.set(subtitleFontScale, forKey: PlayerPreferenceKey.subtitleFontScale)
+        subtitleOverlay.fontScale = subtitleFontScale
+        updateSubtitleOverlay(at: player.currentTime().seconds)
+        refreshPanelModel()
+    }
+
+    private func presentSubtitleImporter() {
+        finishPanelAndRun { [weak self] in
+            guard let self else { return }
+            let types: [UTType] = ["srt", "ass", "ssa", "vtt"].compactMap { UTType(filenameExtension: $0) } + [.plainText]
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
+            picker.delegate = self
+            picker.allowsMultipleSelection = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { [weak self] in
+                guard let self, self.presentedViewController == nil else { return }
+                self.present(picker, animated: true)
+            }
+        }
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        guard let source = urls.first else { return }
+        guard let persisted = LocalMediaImporter.persistSubtitle(source) else {
+            showToast("无法导入该字幕文件")
+            return
+        }
+        let newMatch = MediaFileSupport.SubtitleMatch(
+            url: persisted, suffix: "", label: "已导入字幕", languageCode: nil, isExactStem: false
+        )
+        if !externalSubtitleMatches.contains(where: { $0.url.standardizedFileURL.path == persisted.standardizedFileURL.path }) {
+            externalSubtitleMatches.append(newMatch)
+        }
+        if let sid = subtitleID(forExternalURL: persisted) {
+            selectSubtitle(id: sid, silent: false)
+            showToast("已加载字幕：\(persisted.lastPathComponent)")
+        }
+    }
+
+    private func handleLegibleStrings(_ strings: [NSAttributedString]) {
+        let cues = strings.enumerated().map { idx, attr in
+            Self.overlayCue(from: attr, id: "legible-\(idx)")
+        }.filter { !$0.plainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        legibleCues = cues
+        if !isSubtitleOff, selectedSubtitleID?.hasPrefix("emb-") == true {
+            updateSubtitleOverlay(at: player.currentTime().seconds)
+        }
+    }
+
+    nonisolated private static func overlayCue(from attributed: NSAttributedString, id: String) -> LocalOverlayCue {
+        var runs: [LocalSubtitleRun] = []
+        let full = attributed.string as NSString
+        attributed.enumerateAttributes(in: NSRange(location: 0, length: attributed.length)) { attrs, range, _ in
+            let text = full.substring(with: range)
+            guard !text.isEmpty else { return }
+            let font = attrs[.font] as? UIFont
+            let traits = font?.fontDescriptor.symbolicTraits ?? []
+            var red: UInt8?
+            var green: UInt8?
+            var blue: UInt8?
+            if let color = attrs[.foregroundColor] as? UIColor {
+                var r: CGFloat = 1, g: CGFloat = 1, b: CGFloat = 1, a: CGFloat = 1
+                if color.getRed(&r, green: &g, blue: &b, alpha: &a) {
+                    red = UInt8(max(0, min(255, r * 255)))
+                    green = UInt8(max(0, min(255, g * 255)))
+                    blue = UInt8(max(0, min(255, b * 255)))
+                }
+            }
+            let underline = (attrs[.underlineStyle] as? NSNumber)?.intValue != nil
+            let strike = (attrs[.strikethroughStyle] as? NSNumber)?.intValue != nil
+            runs.append(LocalSubtitleRun(
+                text: text, red: red, green: green, blue: blue,
+                isBold: traits.contains(.traitBold), isItalic: traits.contains(.traitItalic),
+                isUnderlined: underline, isStruckThrough: strike,
+                fontName: nil, fontSize: nil
+            ))
+        }
+        if runs.isEmpty, !attributed.string.isEmpty {
+            runs.append(LocalSubtitleRun(text: attributed.string))
+        }
+        return LocalOverlayCue(
+            id: id,
+            plainText: attributed.string.replacingOccurrences(of: "\r", with: ""),
+            runs: runs,
+            alignment: 2,
+            position: nil,
+            image: nil,
+            imagePosition: .zero,
+            imageCanvas: .zero
+        )
+    }
+
+    private func updateSubtitleOverlay(at seconds: Double) {
+        let effective = seconds.isFinite ? seconds - subtitleDelay : 0
+        var primary: [LocalOverlayCue] = []
+        if !isSubtitleOff {
+            if selectedSubtitleID?.hasPrefix("ext-") == true, let doc = activeExternalSubtitleDoc {
+                primary = LocalSubtitleParser.activeOverlayCues(in: doc, at: effective)
+            } else if selectedSubtitleID?.hasPrefix("emb-") == true {
+                primary = legibleCues
+            }
+        }
+        var secondary: [LocalOverlayCue] = []
+        if let doc = activeSecondaryExternalDoc {
+            secondary = LocalSubtitleParser.activeOverlayCues(in: doc, at: effective)
+        }
+        if let res = status.resolution, res.width > 0, res.height > 0 {
+            let quarter = abs(videoTransform.b) > abs(videoTransform.a)
+            subtitleOverlay.videoAspect = quarter ? res.height / res.width : res.width / res.height
+        }
+        let bottomInset: CGFloat = controlsVisible
+            ? (view.bounds.height > 500 ? 176 : 188)
+            : 46
+        subtitleOverlay.update(
+            primary: primary,
+            secondary: secondary,
+            fontScale: subtitleFontScale,
+            controlsVisible: controlsVisible,
+            aspectMode: aspectMode,
+            playResY: CGFloat(activeExternalSubtitleDoc?.playResY ?? 288),
+            bottomBarHeight: bottomInset
+        )
+    }
+
+    private func selectAudioOption(index: Int, silent: Bool = false) {
+        guard let group = audioGroup, audioOptions.indices.contains(index) else { return }
+        let option = audioOptions[index]
+        player.currentItem?.select(option, in: group)
+        activeAudioOptionIndex = index
+        refreshPanelModel()
+        if !silent {
+            showToast("已切换音轨：\(audioTitle(option, index: index))")
+            savePlaybackProgress(force: true)
+        }
+    }
+
+    private func setAspectMode(_ mode: LocalAspectMode) {
+        aspectMode = mode
+        applyAspectAndZoomToLayers()
+        updateSubtitleOverlay(at: player.currentTime().seconds)
+        refreshPanelModel()
+    }
+
+    private func setZoom(_ value: CGFloat) {
+        zoomScale = max(1.0, min(3.0, value))
+        applyAspectAndZoomToLayers()
+        refreshPanelModel()
+    }
+
+    private func applyAspectAndZoomToLayers() {
+        let gravity: AVLayerVideoGravity
+        switch aspectMode {
+        case .fit: gravity = .resizeAspect
+        case .fill: gravity = .resizeAspectFill
+        case .stretch: gravity = .resize
+        }
+        playerLayer.videoGravity = gravity
+        displayLayer.videoGravity = gravity
+        layoutVideoLayer()
+    }
+
+    @objc private func pinchRecognized(_ gesture: UIPinchGestureRecognizer) {
+        guard !isLocked else { return }
+        switch gesture.state {
+        case .changed:
+            let proposed = zoomScale * gesture.scale
+            gesture.scale = 1
+            setZoom(proposed)
+        default:
+            break
+        }
+    }
+
+    private func cycleRepeatMode() {
+        switch repeatMode {
+        case .off: repeatMode = .list
+        case .list: repeatMode = .single
+        case .single, .shuffle: repeatMode = .off
+        @unknown default: repeatMode = .off
+        }
+        refreshPanelModel()
+        showToast("循环模式：\(repeatMode.title)")
+    }
+
+    private func markABPoint() {
+        let t = max(0, player.currentTime().seconds)
+        if abStart == nil {
+            abStart = t
+            abEnd = nil
+            showToast("已标记 A 点：\(formatTime(t))")
+        } else if abEnd == nil {
+            guard let a = abStart, t > a + 0.3 else {
+                showToast("B 点需要晚于 A 点至少 0.3 秒")
+                return
+            }
+            abEnd = t
+            showToast("已标记 B 点：\(formatTime(t))，A-B 循环已开启")
+        } else {
+            clearABLoop()
+            return
+        }
+        refreshPanelModel()
+    }
+
+    private func clearABLoop() {
+        abStart = nil
+        abEnd = nil
+        refreshPanelModel()
+        showToast("已清除 A-B 循环")
+    }
+
+    private func setSleepTimer(_ duration: TimeInterval?) {
+        sleepTimer?.invalidate()
+        sleepTimer = nil
+        sleepDeadline = nil
+        sleepDuration = nil
+        guard let duration, duration > 0 else {
+            refreshSleepSummary()
+            refreshPanelModel()
+            return
+        }
+        sleepDeadline = Date().addingTimeInterval(duration)
+        sleepDuration = duration
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.refreshSleepSummary() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        sleepTimer = timer
+        refreshSleepSummary()
+        refreshPanelModel()
+        showToast("将在 \(Int((duration / 60).rounded())) 分钟后停止播放")
+    }
+
+    private func sleepRemainingText() -> String? {
+        guard let deadline = sleepDeadline else { return nil }
+        let remaining = max(0, deadline.timeIntervalSinceNow)
+        let total = Int(remaining.rounded(.up))
+        return String(format: "%02d:%02d", total / 60, total % 60)
+    }
+
+    private func refreshSleepSummary() {
+        guard let deadline = sleepDeadline else {
+            model.sleepSummary = nil
+            return
+        }
+        if deadline.timeIntervalSinceNow <= 0 {
+            sleepTimer?.invalidate()
+            sleepTimer = nil
+            sleepDeadline = nil
+            sleepDuration = nil
+            model.sleepSummary = nil
+            if isPlaying {
+                player.pause()
+                updatePlayButton()
+                updateSpinner()
+                showControls()
+            }
+            showToast("已按定时关闭播放")
+            refreshPanelModel()
+            return
+        }
+        model.sleepSummary = sleepRemainingText()
+    }
+
+    private func addBookmarkAtCurrentTime() {
+        let t = max(0, player.currentTime().seconds)
+        guard t.isFinite else { return }
+        PlaybackHistoryStore.shared.addBookmark(relativePath: playbackKey(), seconds: t, label: formatTime(t))
+        refreshPanelModel()
+        showToast("已添加书签：\(formatTime(t))")
+    }
+
+    private func deleteBookmark(_ bookmark: PlaybackBookmark) {
+        PlaybackHistoryStore.shared.removeBookmark(id: bookmark.id)
+        refreshPanelModel()
+    }
+
+    private func savePlaybackProgress(force: Bool = false) {
+        guard let item = player.currentItem else { return }
+        let duration = item.duration.seconds
+        let t = player.currentTime().seconds
+        guard duration.isFinite, duration > 0, t.isFinite, t >= 0 else { return }
+        let now = CACurrentMediaTime()
+        if !force, now - lastProgressSave < 2.0 { return }
+        lastProgressSave = now
+        let docs = PlaybackHistoryStore.defaultDocumentsURL
+        let key = playbackKey()
+        let extRef: String? = {
+            guard !isSubtitleOff, let ext = activeExternalSubtitleURL else { return nil }
+            return PlaybackProgressRecord.makeExternalSubtitleRef(url: ext, videoURL: url, documentsURL: docs)
+        }()
+        let subtitleMarker: Int? = (isSubtitleOff || selectedSubtitleID == nil) ? -1 : nil
+        PlaybackHistoryStore.shared.recordPlayback(
+            relativePath: key,
+            position: t,
+            duration: duration,
+            audioTrackID: nil,
+            subtitleTrackID: subtitleMarker,
+            externalSubtitleRef: extRef,
+            clearExternalSubtitle: extRef == nil,
+            playbackRate: playbackRate
+        )
+    }
+
+    private func currentHandoffState() -> LocalPlayerHandoffState {
+        var state = LocalPlayerHandoffState()
+        let rawTime = player.currentTime().seconds
+        state.time = rawTime.isFinite ? max(0, rawTime) : 0
+        state.rate = playbackRate
+        state.volume = Double(player.volume)
+        state.isMuted = player.isMuted
+        state.aspectMode = aspectMode
+        state.zoomScale = Double(zoomScale)
+        state.zoomOffset = .zero
+        state.externalSubtitleURL = isSubtitleOff ? nil : activeExternalSubtitleURL
+        state.secondaryExternalSubtitleURL = activeSecondaryExternalURL
+        if let sid = selectedSubtitleID, sid.hasPrefix("emb-"),
+           let idx = Int(sid.dropFirst(4)), legibleOptions.indices.contains(idx) {
+            let option = legibleOptions[idx]
+            state.embeddedSubtitleLanguage = optionLanguage(option)
+            state.embeddedSubtitleName = option.displayName
+        }
+        let hasExternal = state.externalSubtitleURL != nil
+        let hasEmbedded = state.embeddedSubtitleLanguage != nil || state.embeddedSubtitleName != nil
+        state.subtitleIsOff = isSubtitleOff || (!hasExternal && !hasEmbedded)
+        state.subtitleDelay = subtitleDelay
+        state.subtitleFontScale = subtitleFontScale
+        if let idx = activeAudioOptionIndex, audioOptions.indices.contains(idx) {
+            state.audioTrackName = audioOptions[idx].displayName
+            state.audioTrackLanguage = optionLanguage(audioOptions[idx])
+        }
+        return state
+    }
+
+    private func handoffForNextItem() -> LocalPlayerHandoffState {
+        var state = currentHandoffState()
+        state.time = 0
+        state.subtitleIsOff = false
+        state.externalSubtitleURL = nil
+        state.secondaryExternalSubtitleURL = nil
+        state.embeddedSubtitleLanguage = nil
+        state.embeddedSubtitleName = nil
+        state.subtitleDelay = 0
+        return state
+    }
+
+    private func refreshPlaylistButtons() {
+        let hasPlaylist = playlistURLs.count > 1
+        prevButton.isHidden = !hasPlaylist
+        nextButton.isHidden = !hasPlaylist
+        if hasPlaylist, let idx = playlistURLs.firstIndex(of: url) {
+            prevButton.isEnabled = idx > 0 || repeatMode == .list
+            nextButton.isEnabled = idx + 1 < playlistURLs.count || repeatMode == .list
+        }
+    }
+
+    private func playPlaylistItem(index: Int) {
+        guard playlistURLs.indices.contains(index) else { return }
+        let target = playlistURLs[index]
+        if target.standardizedFileURL == url.standardizedFileURL {
+            showToast("正在播放本集")
+            return
+        }
+        savePlaybackProgress(force: true)
+        let state = handoffForNextItem()
+        finishPanelAndRun { [weak self] in
+            self?.onSelectMedia?(target, state)
+        }
+    }
+
+    private func stepPlaylist(delta: Int) {
+        guard playlistURLs.count > 1, let idx = playlistURLs.firstIndex(of: url) else { return }
+        var target = idx + delta
+        if target < 0 { target = playlistURLs.count - 1 }
+        if target >= playlistURLs.count { target = 0 }
+        if target == idx { return }
+        playPlaylistItem(index: target)
+    }
+
+    @objc private func prevTapped() { stepPlaylist(delta: -1) }
+    @objc private func nextTapped() { stepPlaylist(delta: 1) }
+
+    @objc private func subtitleTapped() {
+        if isLocked { return }
+        presentPanel(.subtitles)
+    }
+
+    @objc private func audioTapped() {
+        if isLocked { return }
+        presentPanel(.audio)
+    }
+
+    private enum PanelKind { case subtitles, audio, more }
+
+    private func presentPanel(_ kind: PanelKind) {
+        guard presentedViewController == nil else { return }
+        refreshPanelModel()
+        let root: AnyView
+        switch kind {
+        case .subtitles:
+            root = AnyView(InterpolationSubtitleSheetView(model: model))
+        case .audio:
+            root = AnyView(InterpolationAudioSheetView(model: model))
+        case .more:
+            root = AnyView(InterpolationMoreSheetView(model: model))
+        }
+        let host = UIHostingController(rootView: root)
+        host.modalPresentationStyle = .pageSheet
+        if let sheet = host.sheetPresentationController {
+            sheet.detents = kind == .audio ? [.medium(), .large()] : [.large()]
+            sheet.prefersGrabberVisible = true
+            sheet.preferredCornerRadius = 20
+        }
+        present(host, animated: true)
+    }
+
+    private func finishPanelAndRun(_ action: @escaping () -> Void) {
+        if presentedViewController != nil {
+            dismiss(animated: true) { action() }
+        } else {
+            action()
+        }
+    }
+
+    private func refreshPanelModel() {
+        let subs: [InterpolationPlayerModel.SubtitleOption] = {
+            var result: [InterpolationPlayerModel.SubtitleOption] = []
+            for (idx, match) in externalSubtitleMatches.enumerated() {
+                let id = "ext-\(idx)"
+                result.append(.init(id: id, title: match.label, detail: match.url.lastPathComponent, kind: .external(match.url)))
+            }
+            for (idx, option) in legibleOptions.enumerated() {
+                let id = "emb-\(idx)"
+                let detail = [optionLanguage(option), "内封字幕"].compactMap { $0 }.joined(separator: " · ")
+                result.append(.init(id: id, title: subtitleTitle(option, index: idx), detail: detail, kind: .embedded(index: idx)))
+            }
+            return result
+        }()
+        model.subtitleOptions = subs
+        model.activeSubtitleID = isSubtitleOff ? nil : selectedSubtitleID
+        model.secondarySubtitleID = selectedSecondarySubtitleID
+        model.subtitleDelay = subtitleDelay
+        model.subtitleFontScale = subtitleFontScale
+        model.audioOptions = audioOptions.enumerated().map { idx, option in
+            let detail = [optionLanguage(option), "内封音轨"].compactMap { $0 }.joined(separator: " · ")
+            return .init(id: "audio-\(idx)", title: audioTitle(option, index: idx), detail: detail, optionIndex: idx)
+        }
+        if let idx = activeAudioOptionIndex, audioOptions.indices.contains(idx) {
+            model.activeAudioID = "audio-\(idx)"
+        } else {
+            model.activeAudioID = audioOptions.isEmpty ? nil : "audio-0"
+        }
+        model.playlist = playlistURLs.enumerated().map { idx, itemURL in
+            .init(
+                id: "\(idx)-\(itemURL.lastPathComponent)",
+                title: itemURL.deletingPathExtension().lastPathComponent,
+                url: itemURL,
+                index: idx,
+                isCurrent: itemURL.standardizedFileURL.path == url.standardizedFileURL.path
+            )
+        }
+        model.aspectMode = aspectMode
+        model.zoomScale = Double(zoomScale)
+        model.repeatMode = repeatMode
+        if let a = abStart, let b = abEnd {
+            model.abStage = 2
+            model.abSummary = "\(formatTime(a)) → \(formatTime(b))"
+        } else if let a = abStart {
+            model.abStage = 1
+            model.abSummary = "A \(formatTime(a))"
+        } else {
+            model.abStage = 0
+            model.abSummary = "未设置"
+        }
+        model.sleepSummary = sleepRemainingText()
+        model.bookmarks = PlaybackHistoryStore.shared.bookmarks(relativePath: playbackKey())
+        model.statusBadge = status.badgeText
+        model.statusDetail = status.diagnosticText(videoName: url.lastPathComponent)
     }
 
     private func setupDisplayLayer() {
@@ -990,8 +2022,15 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
     private func setupPlayer() {
         let item = AVPlayerItem(url: url)
         player.actionAtItemEnd = .pause
-        player.defaultRate = 1
-        player.volume = 1
+        player.defaultRate = Float(playbackRate)
+        player.volume = Float(min(1.0, max(0.0, initialState.volume.isFinite ? initialState.volume : 1.0)))
+        player.isMuted = initialState.isMuted
+        legibleOutput.suppressesPlayerRendering = true
+        legibleDelegate.onCues = { [weak self] strings in
+            self?.handleLegibleStrings(strings)
+        }
+        legibleOutput.setDelegate(legibleDelegate, queue: .main)
+        item.add(legibleOutput)
         player.replaceCurrentItem(with: item)
         observe(item)
     }
@@ -1031,6 +2070,26 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
         rotateButton.addTarget(self, action: #selector(rotateTapped), for: .touchUpInside)
         rotateButton.isHidden = UIDevice.current.userInterfaceIdiom == .pad
 
+        configureCircleButton(subtitleButton, radius: 20, image: "captions.bubble", label: "字幕")
+        subtitleButton.addTarget(self, action: #selector(subtitleTapped), for: .touchUpInside)
+        subtitleButton.accessibilityIdentifier = "interp.subtitleButton"
+
+        configureCircleButton(audioButton, radius: 20, image: "waveform", label: "音轨")
+        audioButton.addTarget(self, action: #selector(audioTapped), for: .touchUpInside)
+        audioButton.accessibilityIdentifier = "interp.audioButton"
+
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.text = url.deletingPathExtension().lastPathComponent
+        titleLabel.textColor = .white
+        titleLabel.font = .systemFont(ofSize: 14, weight: .semibold)
+        titleLabel.lineBreakMode = .byTruncatingMiddle
+        titleLabel.numberOfLines = 1
+        titleLabel.layer.shadowColor = UIColor.black.cgColor
+        titleLabel.layer.shadowRadius = 2
+        titleLabel.layer.shadowOpacity = 0.6
+        titleLabel.layer.shadowOffset = .zero
+        controlsContainer.addSubview(titleLabel)
+
         configureCircleButton(playButton, radius: 30, image: "play.fill", label: "播放")
         playButton.addTarget(self, action: #selector(playTapped), for: .touchUpInside)
 
@@ -1039,6 +2098,14 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
 
         configureCircleButton(skipForwardButton, radius: 22, image: "goforward.10", label: "前进 10 秒")
         skipForwardButton.addTarget(self, action: #selector(skipForwardTapped), for: .touchUpInside)
+
+        configureCircleButton(prevButton, radius: 18, image: "backward.end.fill", label: "上一集")
+        prevButton.addTarget(self, action: #selector(prevTapped), for: .touchUpInside)
+        prevButton.accessibilityIdentifier = "interp.previousEpisode"
+
+        configureCircleButton(nextButton, radius: 18, image: "forward.end.fill", label: "下一集")
+        nextButton.addTarget(self, action: #selector(nextTapped), for: .touchUpInside)
+        nextButton.accessibilityIdentifier = "interp.nextEpisode"
 
         configureCircleButton(muteButton, radius: 20, image: "speaker.wave.2.fill", label: "静音")
         muteButton.addTarget(self, action: #selector(muteTapped), for: .touchUpInside)
@@ -1153,12 +2220,27 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
             rotateButton.widthAnchor.constraint(equalToConstant: 40),
             rotateButton.heightAnchor.constraint(equalToConstant: 40),
 
-            statusChip.topAnchor.constraint(equalTo: safe.topAnchor, constant: 15),
+            audioButton.topAnchor.constraint(equalTo: safe.topAnchor, constant: 12),
+            audioButton.trailingAnchor.constraint(equalTo: rotateButton.leadingAnchor, constant: -8),
+            audioButton.widthAnchor.constraint(equalToConstant: 40),
+            audioButton.heightAnchor.constraint(equalToConstant: 40),
+
+            subtitleButton.topAnchor.constraint(equalTo: safe.topAnchor, constant: 12),
+            subtitleButton.trailingAnchor.constraint(equalTo: audioButton.leadingAnchor, constant: -8),
+            subtitleButton.widthAnchor.constraint(equalToConstant: 40),
+            subtitleButton.heightAnchor.constraint(equalToConstant: 40),
+
+            titleLabel.leadingAnchor.constraint(equalTo: closeButton.trailingAnchor, constant: 10),
+            titleLabel.trailingAnchor.constraint(equalTo: subtitleButton.leadingAnchor, constant: -10),
+            titleLabel.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
+            titleLabel.heightAnchor.constraint(equalToConstant: 24),
+
+            statusChip.topAnchor.constraint(equalTo: closeButton.bottomAnchor, constant: 6),
             statusChip.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
-            statusChip.heightAnchor.constraint(equalToConstant: 30),
-            statusChip.leadingAnchor.constraint(greaterThanOrEqualTo: closeButton.trailingAnchor, constant: 8),
-            statusChip.trailingAnchor.constraint(lessThanOrEqualTo: rotateButton.leadingAnchor, constant: -8),
-            statusChip.widthAnchor.constraint(lessThanOrEqualToConstant: 230),
+            statusChip.heightAnchor.constraint(equalToConstant: 28),
+            statusChip.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 16),
+            statusChip.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor, constant: -16),
+            statusChip.widthAnchor.constraint(lessThanOrEqualToConstant: 240),
 
             spinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor),
@@ -1183,6 +2265,16 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
             skipForwardButton.leadingAnchor.constraint(equalTo: playButton.trailingAnchor, constant: 20),
             skipForwardButton.widthAnchor.constraint(equalToConstant: 44),
             skipForwardButton.heightAnchor.constraint(equalToConstant: 44),
+
+            prevButton.centerYAnchor.constraint(equalTo: playButton.centerYAnchor),
+            prevButton.trailingAnchor.constraint(equalTo: skipBackButton.leadingAnchor, constant: -10),
+            prevButton.widthAnchor.constraint(equalToConstant: 36),
+            prevButton.heightAnchor.constraint(equalToConstant: 44),
+
+            nextButton.centerYAnchor.constraint(equalTo: playButton.centerYAnchor),
+            nextButton.leadingAnchor.constraint(equalTo: skipForwardButton.trailingAnchor, constant: 10),
+            nextButton.widthAnchor.constraint(equalToConstant: 36),
+            nextButton.heightAnchor.constraint(equalToConstant: 44),
 
             slider.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 16),
             slider.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -16),
@@ -1237,7 +2329,7 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
         singleTap.delegate = self
         singleTap.cancelsTouchesInView = false
 
-        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(doubleTapped))
+        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(doubleTapped(_:)))
         doubleTap.numberOfTapsRequired = 2
         doubleTap.delegate = self
         doubleTap.cancelsTouchesInView = false
@@ -1253,10 +2345,15 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
         longPress.delegate = self
         longPress.cancelsTouchesInView = false
 
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinchRecognized(_:)))
+        pinch.delegate = self
+        pinch.cancelsTouchesInView = false
+
         view.addGestureRecognizer(singleTap)
         view.addGestureRecognizer(doubleTap)
         view.addGestureRecognizer(pan)
         view.addGestureRecognizer(longPress)
+        view.addGestureRecognizer(pinch)
     }
 
     private func configureCircleButton(_ button: UIButton, radius: CGFloat, image: String?, label: String) {
@@ -1287,6 +2384,7 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
                     self.updateTimeUI(self.player.currentTime())
                     self.syncTimebaseTime()
                     self.updateSpinner()
+                    self.loadPlaybackSelections(for: item)
                 case .failed:
                     self.spinner.stopAnimating()
                     let message = item.error?.localizedDescription ?? "未知错误"
@@ -1306,7 +2404,7 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
         timeControlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
             Task { @MainActor [weak self] in self?.handleTimeControlStatusChange() }
         }
-        let interval = CMTime(value: 1, timescale: 4)
+        let interval = CMTime(value: 1, timescale: 20)
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             Task { @MainActor [weak self] in self?.handleTimeUpdate(time) }
         }
@@ -1326,6 +2424,7 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.player.pause()
+                self.savePlaybackProgress(force: true)
                 self.displayLink?.isPaused = true
                 self.syncTimebaseTime()
                 self.updatePlayButton()
@@ -1382,7 +2481,7 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
 
         let loader = Task { await FrameInterpolationSupport.loadMediaInfo(url: url) }
         let timeout = Task {
-            try? await Task.sleep(for: .seconds(4))
+            try? await Task.sleep(for: .seconds(8))
             loader.cancel()
         }
         let result = await loader.value
@@ -1395,25 +2494,25 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
         case .success(let value):
             info = value
         case .failure(let reason):
-            startNativePlayback(reason: reason)
+            handleInterpolationUnavailable(reason)
             return
         }
 
         videoTransform = info.preferredTransform
-        status.sourceFPS = info.nominalFrameRate
+        let fps = info.nominalFrameRate > 0 && info.nominalFrameRate.isFinite ? info.nominalFrameRate : 30
+        status.sourceFPS = fps
         status.resolution = CGSize(width: info.width, height: info.height)
-        let fps = info.nominalFrameRate > 0 ? info.nominalFrameRate : 30
-        let delay = min(max(1.5 / fps, 0.05), 0.10)
+        let delay = min(max(1.5 / fps, 0.05), 0.12)
         videoDelay = CMTime(seconds: delay, preferredTimescale: 600)
         view.setNeedsLayout()
 
         if let reason = eligibilityReason(for: info) {
-            startNativePlayback(reason: reason)
+            handleInterpolationUnavailable(reason)
             return
         }
 
         guard #available(iOS 26.0, *) else {
-            startNativePlayback(reason: .systemUnavailable)
+            handleInterpolationUnavailable(.systemUnavailable)
             return
         }
         let engine = FrameInterpolator()
@@ -1433,7 +2532,7 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
         switch prepResult {
         case .failure(let reason):
             await engine.stop()
-            startNativePlayback(reason: reason)
+            handleInterpolationUnavailable(reason)
         case .success(let preparation):
             if abs(playbackRate - 1.0) > 0.001 {
                 await engine.stop()
@@ -1451,14 +2550,14 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
                 width: info.width,
                 height: info.height,
                 pixelFormat: preparation.pixelFormat,
-                sourceFPS: info.nominalFrameRate,
+                sourceFPS: fps,
                 summary: preparation.summary
             )
             engine.attach(videoOutput: output, layer: displayLayer)
             configureInterpolatedRendering()
             status = FrameInterpolationStatus(
                 phase: .active,
-                sourceFPS: info.nominalFrameRate,
+                sourceFPS: fps,
                 resolution: CGSize(width: info.width, height: info.height),
                 stats: .init(),
                 message: preparation.summary
@@ -1476,13 +2575,30 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
         if !FrameInterpolationPreference.isEnabled { return .disabled }
         if #unavailable(iOS 26.0) { return .systemUnavailable }
         if !FrameInterpolationSupport.isAvailable { return .deviceUnsupported }
-        if !(info.nominalFrameRate > 0) { return .frameRateUnavailable }
-        if info.nominalFrameRate >= 50 { return .frameRateTooHigh(info.nominalFrameRate) }
-        if max(info.width, info.height) > 1920 || info.width * info.height > 1920 * 1080 {
-            return .resolutionTooLarge(width: info.width, height: info.height)
-        }
+        // 2026-12: dropped the arbitrary 1080p / 50fps pre-filters. VTLowLatencyFrameInterpolationConfiguration
+        // itself reports unsupported sizes/pixel formats; letting the processor decide fixes files that
+        // were previously rejected even though the hardware could interpolate them.
         if let hdr = info.hdrDescription { return .hdr(hdr) }
         return nil
+    }
+
+    /// Called when interpolation cannot start or stops working. On a real device, hand over to the
+    /// full-featured universal player (with a clear notice) instead of silently playing the original
+    /// frames in this controller. Simulator keeps native playback so UI tests can still drive this UI.
+    private func handleInterpolationUnavailable(_ reason: FrameInterpolationFallbackReason) {
+        #if targetEnvironment(simulator)
+        startNativePlayback(reason: reason)
+        #else
+        if autoFallbackToUniversalEnabled, !didPrepareFallbackToUniversal, onAutoFallbackToUniversal != nil {
+            didPrepareFallbackToUniversal = true
+            savePlaybackProgress(force: true)
+            let state = currentHandoffState()
+            let message = "补帧未生效：\(reason.detailText)。已切换到全能播放器继续播放（进度、字幕和倍速已保留）"
+            onAutoFallbackToUniversal?(state, message)
+            return
+        }
+        startNativePlayback(reason: reason)
+        #endif
     }
 
     private func configureInterpolatedRendering() {
@@ -1520,6 +2636,17 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
     }
 
     private func enterFailedNative(reason: FrameInterpolationFallbackReason) {
+        #if !targetEnvironment(simulator)
+        if autoFallbackToUniversalEnabled, !didPrepareFallbackToUniversal,
+           case .runtimeFailed = reason, onAutoFallbackToUniversal != nil {
+            didPrepareFallbackToUniversal = true
+            savePlaybackProgress(force: true)
+            let state = currentHandoffState()
+            let message = "补帧运行失败：\(reason.detailText)。已切换到全能播放器继续播放（进度、字幕和倍速已保留）"
+            onAutoFallbackToUniversal?(state, message)
+            return
+        }
+        #endif
         let wasPlaying = isPlaying
         stopInterpolation(keepPlan: false)
         displayLayer.isHidden = true
@@ -1535,14 +2662,18 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
 
     private func enterNativePolicyFallback(_ reason: FrameInterpolationFallbackReason) {
         let wasPlaying = isPlaying
-        stopInterpolation(keepPlan: false)
+        stopInterpolation(keepPlan: true)
         displayLayer.isHidden = true
         playerLayer.isHidden = false
         layoutVideoLayer()
         status.phase = .native(reason)
-        status.message = nil
+        status.message = reason == .lowPowerMode || reason == .thermalPressure
+            ? "已暂停补帧，条件恢复后会自动重启补帧"
+            : nil
         updateStatusUI(forceRecord: true)
         if wasPlaying { startPlayerPlayback() }
+        showToast("已暂停补帧：\(reason.shortLabel)，恢复后会自动继续", duration: 2.4)
+        refreshPanelModel()
         showControls()
     }
 
@@ -1609,9 +2740,7 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
             case .failure(let reason):
                 await engine.stop()
                 self.isPreparingInterpolation = false
-                self.status.phase = .native(reason)
-                self.status.message = nil
-                self.updateStatusUI(forceRecord: true)
+                self.handleInterpolationUnavailable(reason)
                 self.updateSpinner()
             case .success:
                 self.interpolator = engine
@@ -1633,6 +2762,14 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
                 self.syncTimebaseTime()
                 if self.isPlaying { self.updateTimebaseRate() }
                 self.updateSpinner()
+                self.refreshPanelModel()
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(5))
+                    await MainActor.run {
+                        guard let self, token == self.pipelineGeneration, self.interpolator != nil else { return }
+                        self.didAttemptRendererRecovery = false
+                    }
+                }
             }
         }
     }
@@ -1684,13 +2821,30 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
         let now = CACurrentMediaTime()
         guard now - lastPressureCheckTime >= 2.0 else { return }
         lastPressureCheckTime = now
+        let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        let thermal = ProcessInfo.processInfo.thermalState
+        let thermalHot = thermal == .serious || thermal == .critical
+        // Auto-recover after a temporary low-power / thermal pause (previously these fallbacks
+        // permanently disabled interpolation until the video was reopened).
+        if interpolator == nil, !isPreparingInterpolation, interpolationPlan != nil, started, !didStop,
+           case .native(let reason) = status.phase {
+            switch reason {
+            case .lowPowerMode where !lowPower && !thermalHot:
+                restartInterpolation(message: "低电量模式已关闭，正在恢复补帧…")
+                return
+            case .thermalPressure where !thermalHot && !lowPower:
+                restartInterpolation(message: "设备温度恢复，正在恢复补帧…")
+                return
+            default:
+                break
+            }
+        }
         guard interpolator != nil || isPreparingInterpolation || status.phase == .active else { return }
-        if ProcessInfo.processInfo.isLowPowerModeEnabled {
+        if lowPower {
             enterNativePolicyFallback(.lowPowerMode)
             return
         }
-        let thermal = ProcessInfo.processInfo.thermalState
-        if thermal == .serious || thermal == .critical {
+        if thermalHot {
             enterNativePolicyFallback(.thermalPressure)
         }
     }
@@ -1721,17 +2875,29 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
     private func layoutVideoLayer() {
         let bounds = view.bounds
         guard bounds.width > 0, bounds.height > 0 else { return }
-        playerLayer.frame = bounds
+        let gravity: AVLayerVideoGravity
+        switch aspectMode {
+        case .fit: gravity = .resizeAspect
+        case .fill: gravity = .resizeAspectFill
+        case .stretch: gravity = .resize
+        }
+        playerLayer.videoGravity = gravity
+        displayLayer.videoGravity = gravity
         let transform = videoTransform
         let quarterTurn = abs(transform.b) > abs(transform.a)
         let size = quarterTurn ? CGSize(width: bounds.height, height: bounds.width) : bounds.size
+        let zoom = max(1.0, zoomScale)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        playerLayer.frame = bounds
+        playerLayer.setAffineTransform(CGAffineTransform(scaleX: zoom, y: zoom))
         displayLayer.bounds = CGRect(origin: .zero, size: size)
         displayLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
-        displayLayer.setAffineTransform(CGAffineTransform(
+        let rotation = CGAffineTransform(
             a: transform.a, b: transform.b, c: transform.c, d: transform.d, tx: 0, ty: 0
-        ))
+        )
+        let scale = CGAffineTransform(scaleX: zoom, y: zoom)
+        displayLayer.setAffineTransform(scale.concatenating(rotation))
         let topHeight = min(180, bounds.height * 0.35)
         topGradient.frame = CGRect(x: 0, y: 0, width: bounds.width, height: topHeight)
         let bottomHeight = min(230, bounds.height * 0.5)
@@ -1739,6 +2905,7 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
             x: 0, y: bounds.height - bottomHeight, width: bounds.width, height: bottomHeight
         )
         CATransaction.commit()
+        if !controlsVisible { updateSubtitleOverlay(at: player.currentTime().seconds) }
     }
 
     private var isInterpolatedRendering: Bool {
@@ -1773,6 +2940,13 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
 
     private func handleTimeUpdate(_ time: CMTime) {
         updateTimeUI(time)
+        let seconds = time.seconds.isFinite ? time.seconds : 0
+        if let a = abStart, let b = abEnd, !isPanSeeking, isPlaying, seconds >= b - 0.03 {
+            seek(to: a)
+            return
+        }
+        updateSubtitleOverlay(at: seconds)
+        if isPlaying { savePlaybackProgress(force: false) }
     }
 
     private func handleTimeControlStatusChange() {
@@ -1787,6 +2961,10 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
         } else {
             controlsTimer?.invalidate()
             controlsTimer = nil
+            if status == .paused {
+                savePlaybackProgress(force: true)
+            }
+            updateSubtitleOverlay(at: player.currentTime().seconds)
         }
     }
 
@@ -1800,11 +2978,26 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
 
     private func handlePlaybackEnded() {
         didReachEnd = true
+        savePlaybackProgress(force: true)
         syncTimebaseTime()
         updatePlayButton()
         updateTimeUI(player.currentTime())
         updateSpinner()
         showControls()
+        if repeatMode == .single {
+            didReachEnd = false
+            seek(to: 0)
+            startPlayerPlayback()
+            return
+        }
+        if ProcessInfo.processInfo.environment["MEDIAKIT_UI_TEST_HOLD_ITEM"] == "1" { return }
+        let autoNext = UserDefaults.standard.bool(forKey: PlayerPreferenceKey.autoPlayNextEpisode)
+        guard playlistURLs.count > 1, let idx = playlistURLs.firstIndex(of: url) else { return }
+        if idx + 1 < playlistURLs.count, autoNext || repeatMode == .list {
+            playPlaylistItem(index: idx + 1)
+        } else if idx == playlistURLs.count - 1, repeatMode == .list {
+            playPlaylistItem(index: 0)
+        }
     }
 
     private func updateTimeUI(_ time: CMTime) {
@@ -1911,6 +3104,10 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
         if isStatusPanelVisible {
             statusDetailView.text = detailText
         }
+        if model.statusBadge != title { model.statusBadge = title }
+        if presentedViewController != nil, model.statusDetail != detailText {
+            model.statusDetail = detailText
+        }
 
         let now = CACurrentMediaTime()
         guard forceRecord || now - lastDiagnosticsTime >= 2.0 else { return }
@@ -1930,6 +3127,7 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
         controlsContainer.isHidden = false
         controlsContainer.alpha = 1
         controlsVisible = true
+        updateSubtitleOverlay(at: player.currentTime().seconds)
         if isPlaying && !sliderDragging && !isPanSeeking && !isLongPressing && !isStatusPanelVisible {
             scheduleControlsHide()
         }
@@ -1955,10 +3153,14 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
         controlsTimer?.invalidate()
         controlsTimer = nil
         controlsVisible = false
+        updateSubtitleOverlay(at: player.currentTime().seconds)
         UIView.animate(withDuration: 0.2, animations: {
             self.controlsContainer.alpha = 0
         }, completion: { _ in
-            if !self.controlsVisible { self.controlsContainer.isHidden = true }
+            if !self.controlsVisible {
+                self.controlsContainer.isHidden = true
+                self.updateSubtitleOverlay(at: self.player.currentTime().seconds)
+            }
         })
     }
 
@@ -2017,6 +3219,7 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
                 self.syncTimebaseTime()
                 self.updateTimeUI(time)
                 self.updatePlayButton()
+                self.updateSubtitleOverlay(at: target)
                 if !wasPlaying {
                     self.interpolator?.update(itemTime: time)
                 }
@@ -2030,7 +3233,8 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
         guard duration.isFinite, duration > 0 else { return }
         let target = max(0, min(max(0, current) + seconds, duration))
         seek(to: target)
-        showToast(seconds >= 0 ? "快进 10 秒" : "后退 10 秒")
+        let amount = Int(abs(seconds).rounded())
+        showToast(seconds >= 0 ? "快进 \(amount) 秒" : "后退 \(amount) 秒")
         showControls()
     }
 
@@ -2075,6 +3279,64 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
         status.message = "非 1× 倍速使用原片渲染，补帧已暂停；切回 1× 后自动恢复"
         updateStatusUI(forceRecord: true)
         updateSpinner()
+        refreshPanelModel()
+        showToast("非 1× 倍速已暂停补帧，切回 1× 自动恢复", duration: 2.0)
+    }
+
+    private func captureScreenshot() {
+        let time = player.currentTime()
+        finishPanelAndRun { [weak self] in
+            self?.performScreenshot(at: time)
+        }
+    }
+
+    private func performScreenshot(at time: CMTime) {
+        let videoURL = url
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var captured: UIImage?
+            let asset = AVURLAsset(url: videoURL)
+            let generator = AVAssetImageGenerator(asset: asset)
+            generator.appliesPreferredTrackTransform = true
+            generator.requestedTimeToleranceBefore = CMTime(seconds: 0.5, preferredTimescale: 600)
+            generator.requestedTimeToleranceAfter = CMTime(seconds: 0.5, preferredTimescale: 600)
+            if let cgImage = try? generator.copyCGImage(at: time, actualTime: nil) {
+                captured = UIImage(cgImage: cgImage)
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if captured == nil {
+                    let renderer = UIGraphicsImageRenderer(bounds: self.view.bounds)
+                    captured = renderer.image { _ in
+                        self.view.drawHierarchy(in: self.view.bounds, afterScreenUpdates: true)
+                    }
+                }
+                guard let image = captured else {
+                    self.showToast("截图失败")
+                    return
+                }
+                self.saveScreenshotToPhotos(image)
+            }
+        }
+    }
+
+    private func saveScreenshotToPhotos(_ image: UIImage) {
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { [weak self] auth in
+            guard auth == .authorized || auth == .limited else {
+                DispatchQueue.main.async { self?.showToast("未获得相册写入权限，无法保存截图") }
+                return
+            }
+            PHPhotoLibrary.shared().performChanges {
+                PHAssetChangeRequest.creationRequestForAsset(from: image)
+            } completionHandler: { success, error in
+                DispatchQueue.main.async {
+                    if success {
+                        self?.showToast("截图已保存到相册")
+                    } else {
+                        self?.showToast("保存截图失败：\(error?.localizedDescription ?? "未知错误")")
+                    }
+                }
+            }
+        }
     }
 
     private func openUniversalPlayer() {
@@ -2082,11 +3344,14 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
             showToast("当前无法切换全能播放器")
             return
         }
-        let time = player.currentTime()
         player.pause()
         syncTimebaseTime()
         updatePlayButton()
-        onSwitchToUniversal(time)
+        savePlaybackProgress(force: true)
+        let state = currentHandoffState()
+        finishPanelAndRun { [weak self] in
+            self?.onSwitchToUniversal?(state)
+        }
     }
 
     private func openSystemPlayer() {
@@ -2098,11 +3363,15 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
         player.pause()
         syncTimebaseTime()
         updatePlayButton()
-        onSwitchToSystem(time)
+        savePlaybackProgress(force: true)
+        finishPanelAndRun { [weak self] in
+            self?.onSwitchToSystem?(time)
+        }
     }
 
     @objc private func closeTapped() {
         player.pause()
+        savePlaybackProgress(force: true)
         if let onClose { onClose() } else { dismiss(animated: true) }
     }
 
@@ -2175,22 +3444,7 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
 
     @objc private func moreTapped() {
         if isLocked { return }
-        let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
-        sheet.addAction(UIAlertAction(title: "用系统播放器打开（画中画 / 投屏 / 字幕）", style: .default) { [weak self] _ in
-            self?.openSystemPlayer()
-        })
-        sheet.addAction(UIAlertAction(title: "用全能播放器打开（外挂字幕 / 倍速 / 手势）", style: .default) { [weak self] _ in
-            self?.openUniversalPlayer()
-        })
-        sheet.addAction(UIAlertAction(title: "查看补帧状态", style: .default) { [weak self] _ in
-            self?.showStatusPanel()
-        })
-        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
-        if let popover = sheet.popoverPresentationController {
-            popover.sourceView = moreButton
-            popover.sourceRect = moreButton.bounds
-        }
-        present(sheet, animated: true)
+        presentPanel(.more)
     }
 
     @objc private func rotateTapped() {
@@ -2239,7 +3493,7 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
         }
     }
 
-    @objc private func doubleTapped() {
+    @objc private func doubleTapped(_ gesture: UITapGestureRecognizer) {
         if isLocked {
             isLocked = false
             statusChip.isHidden = false
@@ -2248,7 +3502,21 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
             showToast("已解锁")
             return
         }
-        playTapped()
+        guard isPlaying else {
+            playTapped()
+            return
+        }
+        let x = gesture.location(in: view).x
+        let width = max(view.bounds.width, 1)
+        if x < width * 0.3 {
+            let step = UserDefaults.standard.double(forKey: PlayerPreferenceKey.doubleTapSeekSeconds)
+            skip(by: -(step > 0 ? step : 10))
+        } else if x > width * 0.7 {
+            let step = UserDefaults.standard.double(forKey: PlayerPreferenceKey.doubleTapSeekSeconds)
+            skip(by: (step > 0 ? step : 10))
+        } else {
+            playTapped()
+        }
     }
 
     @objc private func panRecognized(_ gesture: UIPanGestureRecognizer) {
@@ -2362,6 +3630,11 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
         showControls()
     }
 
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        gestureRecognizer is UIPinchGestureRecognizer || otherGestureRecognizer is UIPinchGestureRecognizer
+    }
+
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         var current = touch.view
         while let view = current {
@@ -2416,6 +3689,13 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
         prepareTask = nil
         interpolationRecoveryTask?.cancel()
         interpolationRecoveryTask = nil
+        selectionTask?.cancel()
+        selectionTask = nil
+        subtitleLoadGeneration += 1
+        secondaryLoadGeneration += 1
+        sleepTimer?.invalidate()
+        sleepTimer = nil
+        sleepDeadline = nil
         displayLink?.invalidate()
         displayLink = nil
         healthTimer?.invalidate()
@@ -2424,6 +3704,7 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
         controlsTimer = nil
         toastTimer?.invalidate()
         toastTimer = nil
+        legibleOutput.setDelegate(nil, queue: nil)
 
         if let timeObserver {
             player.removeTimeObserver(timeObserver)

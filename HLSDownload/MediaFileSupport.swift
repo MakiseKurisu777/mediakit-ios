@@ -75,14 +75,25 @@ enum MediaFileSupport {
     static func resolvedEngine(for url: URL, forceUniversal: Bool = false,
                                preferred: PlaybackEngineKind? = nil) -> PlaybackEngineKind {
         if forceUniversal { return .universal }
+        if !isAVPlayerNativeContainer(url) { return .universal }
+        // 实时补帧总开关关闭时必须落到功能完整、支持外挂字幕的全能播放器，
+        // 不能让旧补帧外壳静默播原片。
+        guard FrameInterpolationPreference.isEnabled else { return .universal }
         let pref: PlaybackEngineKind = preferred ?? {
             let raw = UserDefaults.standard.string(forKey: PlayerPreferenceKey.defaultEngine) ?? PlaybackEngineKind.automatic.rawValue
             return PlaybackEngineKind(rawValue: raw) ?? .automatic
         }()
-        if !isAVPlayerNativeContainer(url) { return .universal }
         switch pref {
         case .universal: return .universal
-        case .automatic, .interpolation: return .interpolation
+        case .interpolation: return .interpolation
+        case .automatic:
+            #if targetEnvironment(simulator)
+            return .interpolation
+            #else
+            // On devices without VTLowLatencyFrameInterpolation support route straight to the
+            // full-featured universal player instead of opening the interpolation shell first.
+            return FrameInterpolationSupport.isAvailable ? .interpolation : .universal
+            #endif
         }
     }
 

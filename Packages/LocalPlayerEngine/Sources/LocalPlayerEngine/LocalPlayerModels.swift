@@ -162,6 +162,21 @@ public struct LocalSubtitleRun: Equatable {
     public let isStruckThrough: Bool
     public let fontName: String?
     public let fontSize: Int?
+
+    public init(text: String, red: UInt8? = nil, green: UInt8? = nil, blue: UInt8? = nil,
+                isBold: Bool = false, isItalic: Bool = false, isUnderlined: Bool = false,
+                isStruckThrough: Bool = false, fontName: String? = nil, fontSize: Int? = nil) {
+        self.text = text
+        self.red = red
+        self.green = green
+        self.blue = blue
+        self.isBold = isBold
+        self.isItalic = isItalic
+        self.isUnderlined = isUnderlined
+        self.isStruckThrough = isStruckThrough
+        self.fontName = fontName
+        self.fontSize = fontSize
+    }
 }
 
 public struct LocalOverlayCue: Identifiable {
@@ -173,6 +188,19 @@ public struct LocalOverlayCue: Identifiable {
     public let image: UIImage?
     public let imagePosition: CGRect
     public let imageCanvas: CGSize
+
+    public init(id: String, plainText: String, runs: [LocalSubtitleRun], alignment: Int? = nil,
+                position: CGPoint? = nil, image: UIImage? = nil,
+                imagePosition: CGRect = .zero, imageCanvas: CGSize = .zero) {
+        self.id = id
+        self.plainText = plainText
+        self.runs = runs
+        self.alignment = alignment
+        self.position = position
+        self.image = image
+        self.imagePosition = imagePosition
+        self.imageCanvas = imageCanvas
+    }
 }
 
 public struct LocalSavedProgress {
@@ -217,6 +245,52 @@ public struct LocalMediaDetails {
     public var chapterCount: Int = 0
 }
 
+/// Playback state carried between the universal player and the frame-interpolation player so
+/// switching engines never drops position, speed, volume, subtitles or audio selection.
+public struct LocalPlayerHandoffState {
+    public var time: Double
+    public var rate: Double
+    public var volume: Double
+    public var isMuted: Bool
+    public var aspectMode: LocalAspectMode
+    public var zoomScale: CGFloat
+    public var zoomOffset: CGSize
+    public var subtitleIsOff: Bool
+    public var externalSubtitleURL: URL?
+    public var secondaryExternalSubtitleURL: URL?
+    public var embeddedSubtitleLanguage: String?
+    public var embeddedSubtitleName: String?
+    public var subtitleDelay: Double
+    public var subtitleFontScale: Double
+    public var audioTrackName: String?
+    public var audioTrackLanguage: String?
+
+    public init(time: Double = 0, rate: Double = 1, volume: Double = 1, isMuted: Bool = false,
+                aspectMode: LocalAspectMode = .fit, zoomScale: CGFloat = 1, zoomOffset: CGSize = .zero,
+                subtitleIsOff: Bool = false, externalSubtitleURL: URL? = nil,
+                secondaryExternalSubtitleURL: URL? = nil,
+                embeddedSubtitleLanguage: String? = nil, embeddedSubtitleName: String? = nil,
+                subtitleDelay: Double = 0, subtitleFontScale: Double = 1,
+                audioTrackName: String? = nil, audioTrackLanguage: String? = nil) {
+        self.time = time
+        self.rate = rate
+        self.volume = volume
+        self.isMuted = isMuted
+        self.aspectMode = aspectMode
+        self.zoomScale = zoomScale
+        self.zoomOffset = zoomOffset
+        self.subtitleIsOff = subtitleIsOff
+        self.externalSubtitleURL = externalSubtitleURL
+        self.secondaryExternalSubtitleURL = secondaryExternalSubtitleURL
+        self.embeddedSubtitleLanguage = embeddedSubtitleLanguage
+        self.embeddedSubtitleName = embeddedSubtitleName
+        self.subtitleDelay = subtitleDelay
+        self.subtitleFontScale = subtitleFontScale
+        self.audioTrackName = audioTrackName
+        self.audioTrackLanguage = audioTrackLanguage
+    }
+}
+
 public struct LocalPlaybackConfiguration {
     public var url: URL
     public var title: String
@@ -234,6 +308,8 @@ public struct LocalPlaybackConfiguration {
     public var doubleTapSeekSeconds: Double
     public var forceRestart: Bool
     public var initialStartPosition: Double? = nil
+    public var initialHandoff: LocalPlayerHandoffState? = nil
+    public var launchNotice: String? = nil
 
     public init(
         url: URL,
@@ -251,7 +327,9 @@ public struct LocalPlaybackConfiguration {
         subtitleFontScale: Double = 1.0,
         doubleTapSeekSeconds: Double = 10,
         forceRestart: Bool = false,
-        initialStartPosition: Double? = nil
+        initialStartPosition: Double? = nil,
+        initialHandoff: LocalPlayerHandoffState? = nil,
+        launchNotice: String? = nil
     ) {
         self.url = url
         self.title = title ?? url.deletingPathExtension().lastPathComponent
@@ -269,6 +347,8 @@ public struct LocalPlaybackConfiguration {
         self.doubleTapSeekSeconds = doubleTapSeekSeconds
         self.forceRestart = forceRestart
         self.initialStartPosition = initialStartPosition
+        self.initialHandoff = initialHandoff
+        self.launchNotice = launchNotice
     }
 }
 
@@ -280,8 +360,8 @@ public struct LocalPlayerCallbacks {
     public var onProgress: ((LocalProgressSnapshot) -> Void)?
     /// Host imports a user-picked external subtitle into its library and returns a persistent local URL.
     public var onImportExternalSubtitle: ((URL) -> URL?)?
-    /// Switch to frame-interpolation player (MP4/MOV only) at the given seconds.
-    public var onSwitchToInterpolation: ((Double) -> Void)?
+    /// Switch to frame-interpolation player (MP4/MOV only), carrying current playback state.
+    public var onSwitchToInterpolation: ((LocalPlayerHandoffState) -> Void)?
     public var onBookmarksChanged: (() -> Void)?
 
     public init() {}

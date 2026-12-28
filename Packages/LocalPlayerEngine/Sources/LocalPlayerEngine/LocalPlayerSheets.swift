@@ -660,7 +660,7 @@ struct MoreToolsSheetView: View {
                             session.openSheet(nil)
                             session.switchToInterpolationPlayer()
                         } label: {
-                            Label("切换到补帧播放器（从当前进度继续）", systemImage: "sparkles.tv")
+                            Label("切换到补帧播放器（保留进度 / 字幕 / 音轨）", systemImage: "sparkles.tv")
                         }
                         .accessibilityIdentifier("universal.switchInterpolation")
                     }

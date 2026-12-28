@@ -154,6 +154,8 @@
         200000000000000000000037 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalImportPicker.swift; sourceTree = "<group>"; };
         200000000000000000000038 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaFileSupport.swift; sourceTree = "<group>"; };
         200000000000000000000039 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackHistoryStore.swift; sourceTree = "<group>"; };
+        20000000000000000000003A = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InterpolationPlayerSheets.swift; sourceTree = "<group>"; };
+        10000000000000000000003C = {isa = PBXBuildFile; fileRef = 20000000000000000000003A; };
 
         800000000000000000000001 = {
             isa = XCRemoteSwiftPackageReference;
@@ -227,6 +229,7 @@
                 200000000000000000000037,
                 200000000000000000000038,
                 200000000000000000000039,
+                20000000000000000000003A,
             );
             path = HLSDownload;
             sourceTree = "<group>";
@@ -286,6 +289,7 @@
                 100000000000000000000039,
                 10000000000000000000003A,
                 10000000000000000000003B,
+                10000000000000000000003C,
             );
             runOnlyForDeploymentPostprocessing = 0;
         };

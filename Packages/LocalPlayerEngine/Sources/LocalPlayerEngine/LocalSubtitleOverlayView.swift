@@ -1,20 +1,20 @@
 import UIKit
 import SwiftUI
 
-final class LocalSubtitleOverlayUIView: UIView {
-    var primaryCues: [LocalOverlayCue] = []
-    var secondaryCues: [LocalOverlayCue] = []
-    var fontScale: Double = 1.0
-    var controlsVisible: Bool = true
-    var bottomBarHeight: CGFloat = 120
-    var videoAspect: CGFloat = 16.0 / 9.0
-    var aspectMode: LocalAspectMode = .fit
-    var fontFamilyMap: [String: String] = [:]
-    var playResY: CGFloat = 288
+public final class LocalSubtitleOverlayUIView: UIView {
+    public var primaryCues: [LocalOverlayCue] = []
+    public var secondaryCues: [LocalOverlayCue] = []
+    public var fontScale: Double = 1.0
+    public var controlsVisible: Bool = true
+    public var bottomBarHeight: CGFloat = 120
+    public var videoAspect: CGFloat = 16.0 / 9.0
+    public var aspectMode: LocalAspectMode = .fit
+    public var fontFamilyMap: [String: String] = [:]
+    public var playResY: CGFloat = 288
 
     private var renderedSignature: String = ""
 
-    override init(frame: CGRect) {
+    public override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
         isUserInteractionEnabled = false
@@ -22,15 +22,28 @@ final class LocalSubtitleOverlayUIView: UIView {
         accessibilityIdentifier = "universal.subtitleOverlay"
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    override func layoutSubviews() {
+    public override func layoutSubviews() {
         super.layoutSubviews()
         renderIfNeeded()
     }
 
-    func refresh() {
+    public func refresh() {
         renderIfNeeded()
+    }
+
+    public func update(primary: [LocalOverlayCue], secondary: [LocalOverlayCue] = [],
+                       fontScale: Double, controlsVisible: Bool, aspectMode: LocalAspectMode = .fit,
+                       playResY: CGFloat = 288, bottomBarHeight: CGFloat = 120) {
+        self.primaryCues = primary
+        self.secondaryCues = secondary
+        self.fontScale = fontScale
+        self.controlsVisible = controlsVisible
+        self.aspectMode = aspectMode
+        self.playResY = playResY
+        self.bottomBarHeight = bottomBarHeight
+        refresh()
     }
 
     private func renderIfNeeded() {

@@ -76,7 +76,7 @@ final class PlayerOrientationDelegate: NSObject, UIApplicationDelegate {
 
 struct MoviePlaybackRequest: Identifiable {
     let id = UUID()
-    let url: URL
+    var url: URL
     var landscape = false
     var forceUniversal = false
     var playlist: [URL] = []
@@ -170,26 +170,41 @@ private final class MoviePresenterController: UIViewController, AVPlayerViewCont
     private func presentPlayer(_ request: MoviePlaybackRequest, host: UIViewController, scene: UIWindowScene) {
         let engine = MediaFileSupport.resolvedEngine(for: request.url, forceUniversal: request.forceUniversal)
         if engine == .universal {
-            presentUniversal(request, host: host, scene: scene, startTime: request.startPosition)
+            let notice: String? = nil
+            presentUniversal(request, host: host, scene: scene, startTime: request.startPosition, launchNotice: notice)
         } else {
-            presentInterpolation(request, host: host, scene: scene, startTime: request.startPosition)
+            var state = LocalPlayerHandoffState()
+            if let st = request.startPosition, st.isFinite, st > 0 { state.time = st }
+            presentInterpolation(request, host: host, scene: scene, handoff: state, autoFallback: true)
         }
     }
 
-    private func presentInterpolation(_ request: MoviePlaybackRequest, host: UIViewController, scene: UIWindowScene, startTime: Double? = nil) {
-        let controller = InterpolatedMoviePlayerController(url: request.url, startLandscape: request.landscape)
+    private func presentInterpolation(_ request: MoviePlaybackRequest, host: UIViewController, scene: UIWindowScene,
+                                      handoff: LocalPlayerHandoffState? = nil, autoFallback: Bool = true) {
+        let playlistURLs = request.playlist.isEmpty ? MediaFileSupport.siblingVideos(for: request.url) : request.playlist
+        let controller = InterpolatedMoviePlayerController(
+            url: request.url,
+            startLandscape: request.landscape,
+            playlist: playlistURLs,
+            initialState: handoff,
+            autoFallbackToUniversal: autoFallback
+        )
         controller.onClose = { [weak self] in self?.dismissPlayer(animated: true) }
-        if let startTime, startTime.isFinite, startTime > 0 {
-            controller.initialStartTime = CMTime(seconds: startTime, preferredTimescale: 600)
-        }
         controller.onSwitchToSystem = { [weak self, weak host] time in
             guard let self, let host else { return }
             self.switchToSystem(request: request, host: host, scene: scene, startTime: time)
         }
-        controller.onSwitchToUniversal = { [weak self, weak host] time in
+        controller.onSwitchToUniversal = { [weak self, weak host] state in
             guard let self, let host else { return }
-            let seconds = time.isValid ? CMTimeGetSeconds(time) : 0
-            self.switchToUniversal(request: request, host: host, scene: scene, startTime: seconds)
+            self.switchToUniversal(request: request, host: host, scene: scene, handoff: state)
+        }
+        controller.onAutoFallbackToUniversal = { [weak self, weak host] state, reason in
+            guard let self, let host else { return }
+            self.switchToUniversal(request: request, host: host, scene: scene, handoff: state, notice: reason)
+        }
+        controller.onSelectMedia = { [weak self, weak host] url, state in
+            guard let self, let host else { return }
+            self.switchInterpolationItem(to: url, request: request, host: host, scene: scene, state: state)
         }
         controller.modalPresentationStyle = .fullScreen
         playback = controller
@@ -200,7 +215,9 @@ private final class MoviePresenterController: UIViewController, AVPlayerViewCont
         controller.presentationController?.delegate = self
     }
 
-    private func presentUniversal(_ request: MoviePlaybackRequest, host: UIViewController, scene: UIWindowScene, startTime: Double? = nil) {
+    private func presentUniversal(_ request: MoviePlaybackRequest, host: UIViewController, scene: UIWindowScene,
+                                  startTime: Double? = nil, handoff: LocalPlayerHandoffState? = nil,
+                                  launchNotice: String? = nil) {
         let defaults = UserDefaults.standard
         var prefLang = defaults.string(forKey: PlayerPreferenceKey.preferredSubtitleLanguage) ?? "zh"
         if prefLang == "none" { prefLang = "" }
@@ -220,7 +237,9 @@ private final class MoviePresenterController: UIViewController, AVPlayerViewCont
             autoPlayNext: defaults.bool(forKey: PlayerPreferenceKey.autoPlayNextEpisode),
             subtitleFontScale: fontScale > 0.2 ? fontScale : 1.0,
             doubleTapSeekSeconds: doubleTap > 0 ? doubleTap : 10,
-            initialStartPosition: startTime
+            initialStartPosition: handoff?.time ?? startTime,
+            initialHandoff: handoff,
+            launchNotice: launchNotice
         )
         var callbacks = LocalPlayerCallbacks()
         callbacks.onClose = { [weak self] in self?.dismissPlayer(animated: true) }
@@ -266,10 +285,10 @@ private final class MoviePresenterController: UIViewController, AVPlayerViewCont
         callbacks.onImportExternalSubtitle = { sourceURL in
             LocalMediaImporter.persistSubtitle(sourceURL)
         }
-        if MediaFileSupport.isAVPlayerNativeContainer(request.url) {
-            callbacks.onSwitchToInterpolation = { [weak self, weak host] seconds in
+        if MediaFileSupport.isAVPlayerNativeContainer(request.url) && FrameInterpolationPreference.isEnabled {
+            callbacks.onSwitchToInterpolation = { [weak self, weak host] state in
                 guard let self, let host else { return }
-                self.switchToInterpolation(request: request, host: host, scene: scene, startTime: seconds)
+                self.switchToInterpolation(request: request, host: host, scene: scene, handoff: state)
             }
         }
         let controller = LocalPlayerHostingController(configuration: config, callbacks: callbacks)
@@ -290,7 +309,8 @@ private final class MoviePresenterController: UIViewController, AVPlayerViewCont
         }
     }
 
-    private func switchToUniversal(request: MoviePlaybackRequest, host: UIViewController, scene: UIWindowScene, startTime: Double) {
+    private func switchToUniversal(request: MoviePlaybackRequest, host: UIViewController, scene: UIWindowScene,
+                                   handoff: LocalPlayerHandoffState, notice: String? = nil) {
         guard let controller = playback else { return }
         isSwitchingEngines = true
         runAfterPendingPresentationDismissal(controller) { [weak self, weak host] in
@@ -299,12 +319,13 @@ private final class MoviePresenterController: UIViewController, AVPlayerViewCont
             self.activeID = request.id
             var next = request
             next.forceUniversal = true
-            self.presentUniversal(next, host: host, scene: scene, startTime: startTime > 0 ? startTime : nil)
+            self.presentUniversal(next, host: host, scene: scene, startTime: handoff.time, handoff: handoff, launchNotice: notice)
             self.isSwitchingEngines = false
         }
     }
 
-    private func switchToInterpolation(request: MoviePlaybackRequest, host: UIViewController, scene: UIWindowScene, startTime: Double) {
+    private func switchToInterpolation(request: MoviePlaybackRequest, host: UIViewController, scene: UIWindowScene,
+                                       handoff: LocalPlayerHandoffState) {
         guard let controller = playback else { return }
         isSwitchingEngines = true
         runAfterPendingPresentationDismissal(controller) { [weak self, weak host] in
@@ -313,7 +334,22 @@ private final class MoviePresenterController: UIViewController, AVPlayerViewCont
             self.activeID = request.id
             var next = request
             next.forceUniversal = false
-            self.presentInterpolation(next, host: host, scene: scene, startTime: startTime > 0 ? startTime : nil)
+            self.presentInterpolation(next, host: host, scene: scene, handoff: handoff, autoFallback: false)
+            self.isSwitchingEngines = false
+        }
+    }
+
+    private func switchInterpolationItem(to url: URL, request: MoviePlaybackRequest, host: UIViewController,
+                                         scene: UIWindowScene, state: LocalPlayerHandoffState) {
+        guard let controller = playback else { return }
+        isSwitchingEngines = true
+        runAfterPendingPresentationDismissal(controller) { [weak self, weak host] in
+            guard let self, let host else { self?.isSwitchingEngines = false; return }
+            self.playback = nil
+            self.activeID = request.id
+            var next = request
+            next.url = url
+            self.presentInterpolation(next, host: host, scene: scene, handoff: state, autoFallback: true)
             self.isSwitchingEngines = false
         }
     }
