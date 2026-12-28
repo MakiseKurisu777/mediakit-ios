@@ -478,7 +478,14 @@ final class LocalPlayerUITests: XCTestCase {
         // Verify real on-screen subtitle view renders with nonzero size.
         let renderedSubtitle = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "外部简中字幕自动加载成功")).firstMatch
         XCTAssertTrue(renderedSubtitle.waitForExistence(timeout: 10), "画面上未找到渲染出的字幕控件")
-        XCTAssertTrue(renderedSubtitle.frame.width > 100 && renderedSubtitle.frame.height > 12, "字幕控件尺寸异常: \(renderedSubtitle.frame)")
+        var subtitleFrameOK = false
+        let frameDeadline = Date().addingTimeInterval(10)
+        while Date() < frameDeadline {
+            let f = renderedSubtitle.frame
+            if f.width > 100 && f.height > 12 { subtitleFrameOK = true; break }
+            usleep(300_000)
+        }
+        XCTAssertTrue(subtitleFrameOK, "字幕控件尺寸异常: \(renderedSubtitle.frame)")
         _ = ensureHUD(app)
         capture("Universal-ExternalASS-AutoPlaying")
 
@@ -602,10 +609,11 @@ final class LocalPlayerUITests: XCTestCase {
         // 4. Chapters + bookmark + precise jump via 章节/跳转 chip.
         XCTAssertTrue(tapHUD("universal.chapterChip", in: app), "章节跳转快捷芯片不可用")
         XCTAssertTrue(any("universal.chaptersDone", app).waitForExistence(timeout: 6))
-        XCTAssertTrue(any("universal.addBookmark", app).exists)
-        tapOrFail("universal.addBookmark", in: app)
+        let addBookmark = any("universal.addBookmark", app)
+        XCTAssertTrue(scrollToHittable(addBookmark, in: app, maxUp: 6, maxDown: 2), "章节面板缺少添加书签按钮")
+        addBookmark.tap()
         let seekField = any("universal.seekField", app)
-        XCTAssertTrue(seekField.waitForExistence(timeout: 5), "章节面板缺少精确跳转输入框")
+        XCTAssertTrue(scrollToHittable(seekField, in: app, maxUp: 6, maxDown: 6), "章节面板缺少精确跳转输入框")
         XCTAssertTrue(typeIntoSeekField("12", in: app), "精确跳转输入框未获得键盘焦点: \(status.label)")
         XCTAssertTrue(tapOrFail("universal.seekConfirm", in: app), "精确跳转确认按钮不可点击")
         XCTAssertTrue(waitTimeNear(12, status: status, tolerance: 1.5, timeout: 15), "精确跳转到 12 秒未生效: \(status.label)")
@@ -630,12 +638,15 @@ final class LocalPlayerUITests: XCTestCase {
         // 6. A-B loop mark A -> mark B -> clear A-B.
         XCTAssertTrue(tapHUD("universal.more", in: app))
         XCTAssertTrue(any("universal.moreDone", app).waitForExistence(timeout: 6))
-        tapOrFail("universal.moreAB", in: app)
-        XCTAssertTrue(any("universal.clearAB", app).waitForExistence(timeout: 5), "A 点标记未生效（清除按钮未出现）")
+        let abButton = any("universal.moreAB", app)
+        XCTAssertTrue(scrollToHittable(abButton, in: app, maxUp: 8, maxDown: 2), "更多面板内找不到 A-B 循环")
+        abButton.tap()
+        let clearAB = any("universal.clearAB", app)
+        XCTAssertTrue(scrollToHittable(clearAB, in: app, maxUp: 4, maxDown: 2), "A 点标记未生效（清除按钮未出现）")
         sleep(2)
-        tapOrFail("universal.moreAB", in: app)
+        abButton.tap()
         usleep(400_000)
-        tapOrFail("universal.clearAB", in: app)
+        clearAB.tap()
         tapOrFail("universal.moreDone", in: app)
         XCTAssertTrue(waitProbe("ab", equals: "off", status, timeout: 12), "清除 A-B 未生效")
 

@@ -1329,6 +1329,11 @@ public final class LocalPlaybackSession: ObservableObject {
     public func playItem(at index: Int) {
         guard playlist.indices.contains(index) else { return }
         saveProgressNow()
+        if index != currentIndex {
+            secondaryExternalURL = nil
+            secondaryExternalName = nil
+            activeSecondarySubtitleTrackID = nil
+        }
         currentIndex = index
         currentURL = playlist[index].url
         title = playlist[index].title

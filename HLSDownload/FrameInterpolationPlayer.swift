@@ -1099,8 +1099,9 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
         }
         subtitleDelay = handoff.subtitleDelay.isFinite ? handoff.subtitleDelay : 0
         let defaultScale = defaults.double(forKey: PlayerPreferenceKey.subtitleFontScale)
-        if handoff.subtitleFontScale.isFinite && handoff.subtitleFontScale > 0.2 {
-            subtitleFontScale = min(2.0, max(0.6, handoff.subtitleFontScale))
+        let handoffScale = handoff.subtitleFontScale
+        if handoffScale.isFinite && handoffScale > 0.2 && abs(handoffScale - 1.0) > 0.001 {
+            subtitleFontScale = min(2.0, max(0.6, handoffScale))
         } else {
             subtitleFontScale = defaultScale > 0.2 ? min(2.0, max(0.6, defaultScale)) : 1.0
         }
