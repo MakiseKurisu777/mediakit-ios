@@ -412,7 +412,7 @@ private struct DownloadList: View {
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(selected ? .isSelected : [])
             } else {
-                Button { preview = MoviePlaybackRequest(url: movie.url, playlist: library.movies.filter { $0.folder == movie.folder }.map(\.url)) } label: { movieLabel(movie) }
+                Button { preview = MoviePlaybackRequest(url: movie.url, playlist: siblingPlaylist(for: movie)) } label: { movieLabel(movie) }
                     .buttonStyle(.plain)
                     .contextMenu { movieActions(movie) }
                 Menu {
@@ -532,7 +532,10 @@ private struct DownloadList: View {
     }
 
     private func siblingPlaylist(for movie: DownloadLibrary.Movie) -> [URL] {
-        library.movies.filter { $0.directoryPath == movie.directoryPath }.map(\.url)
+        library.movies
+            .filter { $0.directoryPath == movie.directoryPath }
+            .map(\.url)
+            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
     }
 
     private func importSidecar(_ url: URL, for movie: DownloadLibrary.Movie) {
@@ -547,7 +550,11 @@ private struct DownloadList: View {
 
     private func openUniversalLibrary() {
         let all = library.movies
-        let playlist = all.map(\.url)
+        let playlist = all.map(\.url).sorted {
+            let a = (MediaFileSupport.relativePath(of: $0, under: PlaybackHistoryStore.defaultDocumentsURL) ?? $0.lastPathComponent) as NSString
+            let b = (MediaFileSupport.relativePath(of: $1, under: PlaybackHistoryStore.defaultDocumentsURL) ?? $1.lastPathComponent) as NSString
+            return a.localizedStandardCompare(b as String) == .orderedAscending
+        }
         let recent = PlaybackHistoryStore.shared.recent(limit: 20)
         var start = all.first?.url
         for rec in recent {

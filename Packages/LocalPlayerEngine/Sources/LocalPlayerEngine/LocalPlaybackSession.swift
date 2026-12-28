@@ -187,7 +187,10 @@ public final class LocalPlaybackSession: ObservableObject {
         self.timer = timer
 
         startObservingLifecycle()
-        let startPos = config.forceRestart ? 0 : (config.initialStartPosition ?? handoff?.time)
+        var startPos = config.forceRestart ? 0 : (config.initialStartPosition ?? handoff?.time ?? 0)
+        if let h = handoff, h.duration > 0, startPos > 0, startPos >= h.duration - 0.5 {
+            startPos = 0
+        }
         Task { await loadCurrentItem(startPosition: startPos, autoplay: true) }
     }
 
@@ -313,12 +316,16 @@ public final class LocalPlaybackSession: ObservableObject {
 
         let previousAudioID = activeAudioTrackID
         let saved = callbacks.loadSavedProgress?(itemURL)
-        let start = Self.resumeStartPosition(saved: saved, override: startPosition, resumeEnabled: config.resumePlayback, forceRestart: config.forceRestart)
+        var start = Self.resumeStartPosition(saved: saved, override: startPosition, resumeEnabled: config.resumePlayback, forceRestart: config.forceRestart)
         let activeHandoff: LocalPlayerHandoffState? = {
             guard let h = handoff,
                   itemURL.standardizedFileURL.path == config.url.standardizedFileURL.path else { return nil }
             return h
         }()
+        if let h = activeHandoff, h.duration > 0, start > 0, start >= h.duration - 0.5 {
+            // 交接时原片已播到片尾：直接从头开始，避免把接近终点的位置交给引擎后停在 loading。
+            start = 0
+        }
 
         externalSubtitles = rebuildExternalSubtitles(for: itemURL)
         var extList = externalSubtitles
@@ -419,9 +426,13 @@ public final class LocalPlaybackSession: ObservableObject {
             let loadedDuration = e.duration > 0 ? e.duration : (probe?.durationSeconds ?? 0)
             if start > 0.05, loadedDuration > 0, start >= loadedDuration - 0.1 {
                 // AetherEngine treats end-of-media as terminal and parks in `.loading` when asked to start
-                // at/after the end (happens when handing off from the interpolation player right as the clip
-                // finishes). Restart cleanly from the beginning instead of getting stuck on a black frame.
-                await loadCurrentItem(startPosition: 0, autoplay: autoplay, keepAudio: keepAudio)
+                // at/after the end. Restart cleanly from the beginning on a fresh turn of the run loop so the
+                // failed load has completely unwound before the engine is asked to load again.
+                loadGeneration &+= 1
+                Task { [weak self] in
+                    await Task.yield()
+                    await self?.loadCurrentItem(startPosition: 0, autoplay: autoplay, keepAudio: keepAudio)
+                }
                 return
             }
             duration = loadedDuration
@@ -1337,6 +1348,11 @@ public final class LocalPlaybackSession: ObservableObject {
         currentIndex = index
         currentURL = playlist[index].url
         title = playlist[index].title
+        phase = .loading
+        isPlaying = false
+        hasHandledEnd = false
+        primaryOverlay = []
+        secondaryOverlay = []
         scrubPreviewImage = nil
         refreshBookmarks()
         Task { await loadCurrentItem(startPosition: nil, autoplay: true) }
@@ -1565,6 +1581,7 @@ public final class LocalPlaybackSession: ObservableObject {
             ?? audioTracks.first
         return LocalPlayerHandoffState(
             time: currentTime,
+            duration: duration,
             rate: rate,
             volume: volume,
             isMuted: isMuted,

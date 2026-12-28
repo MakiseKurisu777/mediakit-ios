@@ -249,6 +249,7 @@ public struct LocalMediaDetails {
 /// switching engines never drops position, speed, volume, subtitles or audio selection.
 public struct LocalPlayerHandoffState {
     public var time: Double
+    public var duration: Double
     public var rate: Double
     public var volume: Double
     public var isMuted: Bool
@@ -265,7 +266,7 @@ public struct LocalPlayerHandoffState {
     public var audioTrackName: String?
     public var audioTrackLanguage: String?
 
-    public init(time: Double = 0, rate: Double = 1, volume: Double = 1, isMuted: Bool = false,
+    public init(time: Double = 0, duration: Double = 0, rate: Double = 1, volume: Double = 1, isMuted: Bool = false,
                 aspectMode: LocalAspectMode = .fit, zoomScale: CGFloat = 1, zoomOffset: CGSize = .zero,
                 subtitleIsOff: Bool = false, externalSubtitleURL: URL? = nil,
                 secondaryExternalSubtitleURL: URL? = nil,
@@ -273,6 +274,7 @@ public struct LocalPlayerHandoffState {
                 subtitleDelay: Double = 0, subtitleFontScale: Double = 1,
                 audioTrackName: String? = nil, audioTrackLanguage: String? = nil) {
         self.time = time
+        self.duration = duration
         self.rate = rate
         self.volume = volume
         self.isMuted = isMuted

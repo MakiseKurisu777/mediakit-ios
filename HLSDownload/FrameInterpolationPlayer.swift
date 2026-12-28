@@ -1827,6 +1827,8 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
         var state = LocalPlayerHandoffState()
         let rawTime = player.currentTime().seconds
         state.time = rawTime.isFinite ? max(0, rawTime) : 0
+        let rawDuration = player.currentItem?.duration.seconds ?? 0
+        state.duration = rawDuration.isFinite && rawDuration > 0 ? rawDuration : 0
         state.rate = playbackRate
         state.volume = Double(player.volume)
         state.isMuted = player.isMuted
@@ -1856,6 +1858,7 @@ final class InterpolatedMoviePlayerController: UIViewController, UIGestureRecogn
     private func handoffForNextItem() -> LocalPlayerHandoffState {
         var state = currentHandoffState()
         state.time = 0
+        state.duration = 0
         state.subtitleIsOff = false
         state.externalSubtitleURL = nil
         state.secondaryExternalSubtitleURL = nil

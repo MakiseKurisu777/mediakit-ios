@@ -510,14 +510,15 @@ final class LocalPlayerUITests: XCTestCase {
         XCTAssertTrue(waitProbe("sub", equals: "100001", status, timeout: 15), "切换日文外挂轨未生效: \(status.label)")
         XCTAssertTrue(labelContains(cue, "外部日本語字幕テスト", 15), "日文外挂字幕未显示: \(cue.label)")
 
-        // 5. Audio track switching (id 1 jpn -> id 2 eng).
+        // 5. Audio track switching between the two tracks (saved history may resume on either one).
         let audioBefore = probeValue("audio", in: status.label)
+        let targetAudio = audioBefore == "2" ? "1" : "2"
         XCTAssertTrue(openSheet("universal.audioButton", doneID: "universal.audioDone", in: app), "音轨面板未打开")
         XCTAssertTrue(any("universal.audioTrack.1", app).exists && any("universal.audioTrack.2", app).exists, "音轨列表缺少两条音轨: \(status.label)")
         capture("Universal-AudioTracksPanel")
-        _ = tapOrFail("universal.audioTrack.2", in: app)
+        _ = tapOrFail("universal.audioTrack.\(targetAudio)", in: app)
         _ = tapOrFail("universal.audioDone", in: app)
-        XCTAssertTrue(waitProbe("audio", equals: "2", status, timeout: 25), "切换音轨到 2 未生效: \(status.label)")
+        XCTAssertTrue(waitProbe("audio", equals: targetAudio, status, timeout: 25), "切换音轨到 \(targetAudio) 未生效: \(status.label)")
         XCTAssertNotEqual(probeValue("audio", in: status.label), audioBefore, "音轨 ID 未发生变化")
 
         // Switch back to audio 1 and external zh subtitle 100000 for a clean screenshot with dual subtitles later.
